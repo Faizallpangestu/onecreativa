@@ -116,7 +116,8 @@ export default function LmsBatch() {
           } else {
             Swal.fire("Gagal", json.message || "Gagal menyimpan batch", "error");
           }
-        } catch (e) {
+        } catch (err) {
+          void err;
           Swal.fire("Error", "Gagal menghubungi server", "error");
         }
       }
@@ -194,7 +195,8 @@ export default function LmsBatch() {
           } else {
             Swal.fire("Gagal", json.message || "Gagal menyimpan batch", "error");
           }
-        } catch (e) {
+        } catch (err) {
+          void err;
           Swal.fire("Error", "Gagal menghubungi server", "error");
         }
       }
@@ -225,7 +227,8 @@ export default function LmsBatch() {
           } else {
             Swal.fire("Gagal", json.message || "Gagal menghapus batch", "error");
           }
-        } catch (e) {
+        } catch (err) {
+          void err;
           Swal.fire("Error", "Gagal menghubungi server", "error");
         }
       }
@@ -258,10 +261,6 @@ export default function LmsBatch() {
           />
 
           <div className="relative z-10 max-w-2xl space-y-2">
-            <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-semibold bg-white/10 backdrop-blur-md border border-white/20 text-slate-200">
-              <Calendar className="w-3.5 h-3.5 text-slate-300" />
-              Tingkat 2 Hirarki LMS • Academic Cohort / Batch
-            </span>
             <h1 className="text-2xl md:text-3xl font-extrabold tracking-tight text-white">
               Manajemen Batch & Periode Angkatan
             </h1>

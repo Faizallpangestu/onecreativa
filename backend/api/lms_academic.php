@@ -1,11 +1,23 @@
 <?php
 require_once __DIR__ . '/../config/database.php';
+require_once __DIR__ . '/../services/relationships.php';
+require_once __DIR__ . '/../services/lms_web_sync.php';
 
 header('Content-Type: application/json; charset=utf-8');
 
 $action = $_GET['action'] ?? 'overview';
 
 switch ($action) {
+    case 'sync_web_students':
+        $syncRes = lms_sync_students_from_web($conn, true);
+        echo json_encode([
+            'status' => !empty($syncRes['ok']) ? 'success' : 'error',
+            'data' => $syncRes,
+            'message' => !empty($syncRes['ok'])
+                ? 'Sinkronisasi otomatis creativabridging.com selesai (khusus Intensif & Dana Talang).'
+                : ($syncRes['error'] ?? 'Gagal sinkronisasi dari creativabridging.com')
+        ]);
+        break;
     case 'programs':
         $res = $conn->query("SELECT * FROM lms_programs ORDER BY id ASC");
         $programs = [];
@@ -97,39 +109,434 @@ switch ($action) {
         break;
 
     case 'gradebook':
-        $course_id = isset($_GET['course_id']) ? (int)$_GET['course_id'] : 1;
-        $itemsRes = $conn->query("SELECT * FROM lms_gradebook_items WHERE course_id = $course_id ORDER BY id ASC");
+        $syncInfo = lms_sync_students_from_web($conn, false);
+        $course_id = isset($_GET['course_id']) ? max(1, (int)$_GET['course_id']) : 1;
+        $classParam = trim((string)($_GET['class_id'] ?? 'ALL_ENROLLED'));
+        $classIdFilter = ctype_digit($classParam) ? (int)$classParam : 0;
+
+        // Pastikan 5 komponen standar selalu ada untuk course terpilih
+        $stmtItems = $conn->prepare("SELECT * FROM lms_gradebook_items WHERE course_id = ? ORDER BY id ASC");
+        $stmtItems->bind_param("i", $course_id);
+        $stmtItems->execute();
+        $itemsRes = $stmtItems->get_result();
         $items = [];
         while ($row = $itemsRes->fetch_assoc()) {
             $items[] = $row;
         }
+        if (count($items) === 0) {
+            $defaults = [
+                ['Tugas Harian & Sakubun', 'tugas', 100.00, 20.00],
+                ['Kuis Mingguan', 'quiz', 100.00, 20.00],
+                ['Evaluasi Percakapan Kaiwa AI', 'kaiwa', 100.00, 25.00],
+                ['Presensi & Kehadiran Kelas', 'kehadiran', 100.00, 10.00],
+                ['Ujian Kompetensi Akhir (UKOM)', 'ukom', 100.00, 25.00],
+            ];
+            $stmtSeed = $conn->prepare("INSERT INTO lms_gradebook_items (course_id, item_name, item_type, max_score, weight_percent) VALUES (?, ?, ?, ?, ?)");
+            foreach ($defaults as $def) {
+                $stmtSeed->bind_param("issdd", $course_id, $def[0], $def[1], $def[2], $def[3]);
+                $stmtSeed->execute();
+            }
+            $stmtItems->execute();
+            $itemsRes = $stmtItems->get_result();
+            while ($row = $itemsRes->fetch_assoc()) {
+                $items[] = $row;
+            }
+        }
 
-        // Sample student grades preview
-        $studentsRes = $conn->query("SELECT id, name, email FROM users WHERE role_id = (SELECT id FROM roles WHERE name = 'peserta_intensif' LIMIT 1) LIMIT 10");
+        $itemsByType = [];
+        foreach ($items as $it) {
+            $itemsByType[$it['item_type']] = $it;
+        }
+
+        // Ambil passing grade (KKM) dari settings
+        $passingGrade = 75.0;
+        if ($pgRes = $conn->query("SELECT setting_value FROM lms_settings WHERE setting_key = 'passing_grade' LIMIT 1")) {
+            if ($pgRow = $pgRes->fetch_assoc()) {
+                $val = (float)$pgRow['setting_value'];
+                if ($val > 0 && $val <= 100) $passingGrade = $val;
+            }
+        }
+
+        // Daftar courses untuk dropdown filter
+        $courses = [];
+        if ($cRes = $conn->query("SELECT id, title, jlpt_level FROM lms_courses ORDER BY id ASC")) {
+            while ($cRow = $cRes->fetch_assoc()) {
+                $courses[] = $cRow;
+            }
+        }
+
+        // Daftar kelas LMS (mis. N5 Pagi, N5 Siang, N4 A - PAGI) beserta jumlah siswa terdaftar
+        $classes = [];
+        $clsSql = "
+            SELECT c.id, c.code, c.name, c.level, c.batch, c.schedule_days, c.schedule_time, c.course_id, c.status,
+                   COUNT(DISTINCT CASE
+                       WHEN p.id IS NOT NULL
+                        AND LOWER(COALESCE(ce.status, 'active')) IN ('active', 'completed')
+                        AND LOWER(COALESCE(p.program, '')) NOT LIKE '%sotsugyo%'
+                        AND LOWER(COALESCE(p.program, '')) NOT LIKE '%shotsugyo%'
+                        AND LOWER(COALESCE(p.program, '')) NOT LIKE '%alumni%'
+                        AND LOWER(COALESCE(p.program, '')) NOT LIKE '%matching%'
+                        AND (
+                            LOWER(COALESCE(p.program, '')) LIKE '%intensif%'
+                            OR LOWER(COALESCE(p.program, '')) LIKE '%talang%'
+                            OR LOWER(COALESCE(p.metode_pembayaran, '')) LIKE '%talang%'
+                        )
+                       THEN ce.student_id END) AS enrolled_count
+            FROM lms_classes c
+            LEFT JOIN lms_class_enrollments ce ON ce.class_id = c.id
+            LEFT JOIN peserta_intensif p ON p.id = ce.student_id
+            WHERE COALESCE(c.status, 'active') <> 'closed'
+            GROUP BY c.id
+            ORDER BY c.level DESC, c.name ASC
+        ";
+        if ($clsRes = $conn->query($clsSql)) {
+            while ($clsRow = $clsRes->fetch_assoc()) {
+                $classes[] = $clsRow;
+            }
+        }
+
+        // Total aktivitas wajib di course ini
+        $totalActivities = 0;
+        $stmtActTot = $conn->prepare("SELECT COUNT(*) AS cnt FROM lms_activities a JOIN lms_lessons l ON l.id = a.lesson_id JOIN lms_modules m ON m.id = l.module_id WHERE m.course_id = ?");
+        $stmtActTot->bind_param("i", $course_id);
+        $stmtActTot->execute();
+        if ($actRow = $stmtActTot->get_result()->fetch_assoc()) {
+            $totalActivities = (int)($actRow['cnt'] ?? 0);
+        }
+
+        // Ambil siswa berdasarkan kelasnya masing-masing (lms_class_enrollments), khusus Intensif & Dana Talang
+        $programGuard = "
+              AND LOWER(COALESCE(p.program, '')) NOT LIKE '%sotsugyo%'
+              AND LOWER(COALESCE(p.program, '')) NOT LIKE '%shotsugyo%'
+              AND LOWER(COALESCE(p.program, '')) NOT LIKE '%alumni%'
+              AND LOWER(COALESCE(p.program, '')) NOT LIKE '%matching%'
+              AND LOWER(COALESCE(p.status, '')) NOT LIKE '%alumni%'
+              AND LOWER(COALESCE(p.status, '')) NOT LIKE '%sotsugyo%'
+              AND LOWER(COALESCE(p.status, '')) NOT LIKE '%shotsugyo%'
+              AND LOWER(COALESCE(p.status, '')) NOT LIKE '%matching%'
+              AND (
+                  LOWER(COALESCE(p.program, '')) LIKE '%intensif%'
+                  OR LOWER(COALESCE(p.program, '')) LIKE '%talang%'
+                  OR LOWER(COALESCE(p.metode_pembayaran, '')) LIKE '%talang%'
+              )
+        ";
+
+        if ($classParam === 'UNASSIGNED') {
+            $studentsSql = "
+                SELECT p.id, p.user_id, p.nis, p.nama_lengkap, p.email, p.level, p.batch, p.program, p.metode_pembayaran, p.status,
+                       NULL AS class_id, 'Belum Masuk Kelas' AS class_name, p.level AS class_level, '' AS schedule_days, '' AS schedule_time
+                FROM peserta_intensif p
+                LEFT JOIN lms_class_enrollments ce ON ce.student_id = p.id AND LOWER(COALESCE(ce.status, 'active')) IN ('active', 'completed')
+                WHERE ce.id IS NULL
+                  {$programGuard}
+                ORDER BY p.nama_lengkap ASC
+            ";
+        } else {
+            $classWhere = $classIdFilter > 0 ? " AND c.id = {$classIdFilter}" : "";
+            $studentsSql = "
+                SELECT p.id, p.user_id, p.nis, p.nama_lengkap, p.email, p.level, p.batch, p.program, p.metode_pembayaran, p.status,
+                       c.id AS class_id, c.name AS class_name, c.level AS class_level, c.schedule_days, c.schedule_time
+                FROM lms_class_enrollments ce
+                INNER JOIN lms_classes c ON c.id = ce.class_id
+                INNER JOIN peserta_intensif p ON p.id = ce.student_id
+                WHERE LOWER(COALESCE(ce.status, 'active')) IN ('active', 'completed')
+                  AND COALESCE(c.status, 'active') <> 'closed'
+                  {$classWhere}
+                  {$programGuard}
+                ORDER BY c.name ASC, p.nama_lengkap ASC
+            ";
+        }
+        $studentsRes = $conn->query($studentsSql);
+
+        // Preload semua nilai manual di lms_gradebook_grades untuk item course ini
+        $manualGrades = [];
+        if (count($items) > 0) {
+            $itemIds = implode(',', array_map(fn($it) => (int)$it['id'], $items));
+            if ($mgRes = $conn->query("SELECT g.*, i.item_type FROM lms_gradebook_grades g JOIN lms_gradebook_items i ON i.id = g.item_id WHERE g.item_id IN ($itemIds)")) {
+                while ($mg = $mgRes->fetch_assoc()) {
+                    $manualGrades[(int)$mg['user_id']][$mg['item_type']] = [
+                        'score' => (float)$mg['score'],
+                        'feedback' => $mg['feedback'] ?? ''
+                    ];
+                }
+            }
+        }
+
+        // Preload Tugas riil dari lms_submissions
+        $subMap = [];
+        if ($subRes = $conn->query("SELECT s.siswa_id, AVG(CAST(s.grade AS DECIMAL(5,2))) AS avg_grade, COUNT(*) AS cnt FROM lms_submissions s WHERE s.status = 'graded' AND s.grade IS NOT NULL AND s.grade <> '' GROUP BY s.siswa_id")) {
+            while ($sr = $subRes->fetch_assoc()) {
+                $subMap[(int)$sr['siswa_id']] = ['avg' => round((float)$sr['avg_grade'], 1), 'cnt' => (int)$sr['cnt']];
+            }
+        }
+
+        // Preload Quiz riil dari lms_quiz_attempts
+        $quizMap = [];
+        if ($qzRes = $conn->query("SELECT student_id, AVG(total_score) AS avg_score, COUNT(*) AS cnt FROM lms_quiz_attempts WHERE status IN ('submitted', 'graded') GROUP BY student_id")) {
+            while ($qr = $qzRes->fetch_assoc()) {
+                $quizMap[(int)$qr['student_id']] = ['avg' => round((float)$qr['avg_score'], 1), 'cnt' => (int)$qr['cnt']];
+            }
+        }
+
+        // Preload Kaiwa AI riil dari lms_kaiwa_sessions (skala bintang 1-5 -> 0-100)
+        $kaiwaMap = [];
+        if ($kwRes = $conn->query("SELECT user_id, AVG(score_overall) AS avg_stars, COUNT(*) AS cnt FROM lms_kaiwa_sessions GROUP BY user_id")) {
+            while ($kr = $kwRes->fetch_assoc()) {
+                $stars = round((float)$kr['avg_stars'], 1);
+                $kaiwaMap[(int)$kr['user_id']] = ['stars' => $stars, 'pct' => round($stars * 20, 1), 'cnt' => (int)$kr['cnt']];
+            }
+        }
+
+        // Preload Presensi riil dari lms_attendance
+        $attMap = [];
+        if ($atRes = $conn->query("SELECT siswa_id, SUM(CASE WHEN LOWER(COALESCE(status,'')) IN ('hadir','present','terlambat','late') THEN 1 ELSE 0 END) AS present_cnt, COUNT(*) AS total_cnt FROM lms_attendance GROUP BY siswa_id")) {
+            while ($ar = $atRes->fetch_assoc()) {
+                $tot = (int)$ar['total_cnt'];
+                if ($tot > 0) {
+                    $attMap[(int)$ar['siswa_id']] = ['pct' => round(((int)$ar['present_cnt'] / $tot) * 100, 1), 'cnt' => $tot];
+                }
+            }
+        }
+
+        // Preload Activity & Course completions riil
+        $actDoneMap = [];
+        if ($acRes = $conn->query("SELECT ac.user_id, COUNT(*) AS done_cnt FROM lms_activity_completions ac JOIN lms_activities a ON a.id = ac.activity_id JOIN lms_lessons l ON l.id = a.lesson_id JOIN lms_modules m ON m.id = l.module_id WHERE m.course_id = $course_id AND ac.status IN ('completed','passed') GROUP BY ac.user_id")) {
+            while ($acr = $acRes->fetch_assoc()) {
+                $actDoneMap[(int)$acr['user_id']] = (int)$acr['done_cnt'];
+            }
+        }
+        $certMap = [];
+        if ($ccRes = $conn->query("SELECT * FROM lms_course_completions WHERE course_id = $course_id")) {
+            while ($ccr = $ccRes->fetch_assoc()) {
+                $certMap[(int)$ccr['user_id']] = $ccr;
+            }
+        }
+
         $grades = [];
         if ($studentsRes) {
             while ($st = $studentsRes->fetch_assoc()) {
+                $pid = (int)$st['id'];
+                $uid = !empty($st['user_id']) ? (int)$st['user_id'] : 0;
+                $lookupIds = $uid > 0 && $uid !== $pid ? [$pid, $uid] : [$pid];
+
+                $pickManual = static function (string $type) use ($lookupIds, $manualGrades) {
+                    foreach ($lookupIds as $lid) {
+                        if (isset($manualGrades[$lid][$type])) return $manualGrades[$lid][$type];
+                    }
+                    return null;
+                };
+                $pickSource = static function (array $map) use ($lookupIds) {
+                    foreach ($lookupIds as $lid) {
+                        if (isset($map[$lid])) return $map[$lid];
+                    }
+                    return null;
+                };
+
+                $mTugas = $pickManual('tugas');
+                $sTugas = $pickSource($subMap);
+                $tugasScore = $mTugas !== null ? round($mTugas['score'], 1) : ($sTugas !== null ? $sTugas['avg'] : null);
+
+                $mQuiz = $pickManual('quiz');
+                $sQuiz = $pickSource($quizMap);
+                $quizScore = $mQuiz !== null ? round($mQuiz['score'], 1) : ($sQuiz !== null ? $sQuiz['avg'] : null);
+
+                $mKaiwa = $pickManual('kaiwa');
+                $sKaiwa = $pickSource($kaiwaMap);
+                $kaiwaScore = $mKaiwa !== null ? round($mKaiwa['score'], 1) : ($sKaiwa !== null ? $sKaiwa['pct'] : null);
+                $kaiwaStars = $kaiwaScore !== null ? round($kaiwaScore / 20, 1) : null;
+
+                $mAtt = $pickManual('kehadiran');
+                $sAtt = $pickSource($attMap);
+                $attScore = $mAtt !== null ? round($mAtt['score'], 1) : ($sAtt !== null ? $sAtt['pct'] : null);
+
+                $mUkom = $pickManual('ukom');
+                $ukomScore = $mUkom !== null ? round($mUkom['score'], 1) : null;
+
+                $scoreMap = [
+                    'tugas' => $tugasScore,
+                    'quiz' => $quizScore,
+                    'kaiwa' => $kaiwaScore,
+                    'kehadiran' => $attScore,
+                    'ukom' => $ukomScore,
+                ];
+
+                $gradedCount = 0;
+                $weightedSum = 0.0;
+                foreach ($scoreMap as $type => $sc) {
+                    $w = (float)($itemsByType[$type]['weight_percent'] ?? 20.0);
+                    if ($sc !== null) {
+                        $gradedCount++;
+                        $weightedSum += ($sc * ($w / 100.0));
+                    }
+                }
+                $finalGrade = $gradedCount > 0 ? round($weightedSum, 1) : null;
+
+                if ($gradedCount === 0) {
+                    $statusLabel = 'Belum Ada Nilai';
+                } elseif ($gradedCount < 5) {
+                    $statusLabel = 'Dalam Proses';
+                } else {
+                    $statusLabel = ($finalGrade >= $passingGrade) ? 'Lulus' : 'Remedial';
+                }
+
+                $doneAct = 0;
+                foreach ($lookupIds as $lid) {
+                    if (isset($actDoneMap[$lid])) {
+                        $doneAct = $actDoneMap[$lid];
+                        break;
+                    }
+                }
+                $actPct = $totalActivities > 0 ? min(100, round(($doneAct / $totalActivities) * 100, 1)) : 0;
+                $certRow = $pickSource($certMap);
+
+                // Kumpulkan feedback yang pernah disimpan
+                $feedback = $mUkom['feedback'] ?? $mTugas['feedback'] ?? $mKaiwa['feedback'] ?? $mQuiz['feedback'] ?? $mAtt['feedback'] ?? '';
+
                 $grades[] = [
-                    'student_id' => $st['id'],
-                    'student_name' => $st['name'],
-                    'scores' => [
-                        'tugas' => rand(75, 95),
-                        'quiz' => rand(70, 100),
-                        'kaiwa' => rand(80, 98),
-                        'kehadiran' => rand(85, 100),
-                        'ukom' => rand(70, 92)
+                    'student_id' => $pid,
+                    'student_name' => $st['nama_lengkap'],
+                    'nis' => $st['nis'] ?? '',
+                    'email' => $st['email'] ?? '',
+                    'level' => $st['class_level'] ?: ($st['level'] ?? 'N5'),
+                    'batch' => $st['batch'] ?? '-',
+                    'class_id' => !empty($st['class_id']) ? (int)$st['class_id'] : null,
+                    'class_name' => $st['class_name'] ?: 'Belum Masuk Kelas',
+                    'schedule_days' => $st['schedule_days'] ?? '',
+                    'schedule_time' => $st['schedule_time'] ?? '',
+                    'scores' => $scoreMap,
+                    'sources' => [
+                        'tugas' => $mTugas !== null ? 'manual' : ($sTugas !== null ? 'submissions' : 'empty'),
+                        'quiz' => $mQuiz !== null ? 'manual' : ($sQuiz !== null ? 'quiz_attempts' : 'empty'),
+                        'kaiwa' => $mKaiwa !== null ? 'manual' : ($sKaiwa !== null ? 'kaiwa_sessions' : 'empty'),
+                        'kehadiran' => $mAtt !== null ? 'manual' : ($sAtt !== null ? 'attendance' : 'empty'),
+                        'ukom' => $mUkom !== null ? 'manual' : 'empty',
                     ],
-                    'final_grade' => rand(78, 96),
-                    'status' => 'Lulus'
+                    'kaiwa_stars' => $kaiwaStars,
+                    'graded_count' => $gradedCount,
+                    'final_grade' => $finalGrade,
+                    'status' => $statusLabel,
+                    'feedback' => $feedback,
+                    'completion' => [
+                        'completed_activities' => $doneAct,
+                        'total_activities' => $totalActivities,
+                        'activity_percent' => $actPct,
+                        'meets_kaiwa' => $kaiwaStars !== null && $kaiwaStars >= 3.8,
+                        'meets_attendance' => $attScore !== null && $attScore >= 85,
+                        'meets_ukom' => $ukomScore !== null && $ukomScore >= 70,
+                        'meets_activities' => $totalActivities > 0 && $doneAct >= $totalActivities,
+                        'is_certified' => !empty($certRow['is_certified']),
+                        'certificate_code' => $certRow['certificate_code'] ?? null,
+                    ]
                 ];
             }
         }
 
         echo json_encode([
             'status' => 'success',
+            'course_id' => $course_id,
+            'selected_class_id' => $classParam,
+            'passing_grade' => $passingGrade,
+            'sync_info' => $syncInfo,
+            'courses' => $courses,
+            'classes' => $classes,
             'items' => $items,
             'student_grades' => $grades
         ]);
+        break;
+
+    case 'save_gradebook_score':
+        require_once __DIR__ . '/../services/education.php';
+        $actor = ed_start($conn);
+        if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
+            http_response_code(405);
+            echo json_encode(['status' => 'error', 'message' => 'Method not allowed']);
+            break;
+        }
+        if (!in_array($actor['role'] ?? '', ['admin', 'super_admin', 'admin_lms', 'lms_admin', 'lpk', 'sensei'], true)) {
+            http_response_code(403);
+            echo json_encode(['status' => 'error', 'message' => 'Hanya Administrator atau Sensei yang dapat menilai Gradebook.']);
+            break;
+        }
+        $input = json_decode(file_get_contents('php://input'), true) ?: [];
+        $course_id = max(1, (int)($input['course_id'] ?? 1));
+        $student_id = (int)($input['student_id'] ?? 0);
+        $scores = is_array($input['scores'] ?? null) ? $input['scores'] : [];
+        $feedback = trim((string)($input['feedback'] ?? ''));
+
+        if ($student_id <= 0) {
+            http_response_code(400);
+            echo json_encode(['status' => 'error', 'message' => 'ID siswa tidak valid.']);
+            break;
+        }
+
+        // Ambil item_id untuk course ini
+        $stmtIt = $conn->prepare("SELECT id, item_type FROM lms_gradebook_items WHERE course_id = ?");
+        $stmtIt->bind_param("i", $course_id);
+        $stmtIt->execute();
+        $itRes = $stmtIt->get_result();
+        $itemTypeToId = [];
+        while ($ir = $itRes->fetch_assoc()) {
+            $itemTypeToId[$ir['item_type']] = (int)$ir['id'];
+        }
+
+        $actorId = (int)($actor['id'] ?? 0);
+        $stmtUpsert = $conn->prepare("INSERT INTO lms_gradebook_grades (user_id, item_id, score, feedback, graded_by, graded_at) VALUES (?, ?, ?, ?, ?, NOW()) ON DUPLICATE KEY UPDATE score = VALUES(score), feedback = VALUES(feedback), graded_by = VALUES(graded_by), graded_at = NOW()");
+        $stmtDel = $conn->prepare("DELETE FROM lms_gradebook_grades WHERE user_id = ? AND item_id = ?");
+
+        foreach (['tugas', 'quiz', 'kaiwa', 'kehadiran', 'ukom'] as $type) {
+            if (!array_key_exists($type, $scores) || !isset($itemTypeToId[$type])) continue;
+            $itemId = $itemTypeToId[$type];
+            $raw = $scores[$type];
+            if ($raw === null || $raw === '') {
+                $stmtDel->bind_param("ii", $student_id, $itemId);
+                $stmtDel->execute();
+            } else {
+                $val = (float)$raw;
+                if ($val < 0 || $val > 100) {
+                    http_response_code(400);
+                    echo json_encode(['status' => 'error', 'message' => "Nilai {$type} harus berada di rentang 0 hingga 100."]);
+                    exit;
+                }
+                $stmtUpsert->bind_param("iidsi", $student_id, $itemId, $val, $feedback, $actorId);
+                $stmtUpsert->execute();
+            }
+        }
+
+        echo json_encode(['status' => 'success', 'message' => 'Nilai Gradebook berhasil disimpan ke database.']);
+        break;
+
+    case 'save_gradebook_weights':
+        require_once __DIR__ . '/../services/education.php';
+        $actor = ed_start($conn);
+        if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
+            http_response_code(405);
+            echo json_encode(['status' => 'error', 'message' => 'Method not allowed']);
+            break;
+        }
+        if (!in_array($actor['role'] ?? '', ['admin', 'super_admin', 'admin_lms', 'lms_admin', 'lpk', 'sensei'], true)) {
+            http_response_code(403);
+            echo json_encode(['status' => 'error', 'message' => 'Hanya Administrator atau Sensei yang dapat mengubah bobot Gradebook.']);
+            break;
+        }
+        $input = json_decode(file_get_contents('php://input'), true) ?: [];
+        $weights = is_array($input['weights'] ?? null) ? $input['weights'] : [];
+        $total = 0.0;
+        foreach ($weights as $w) {
+            $total += (float)$w;
+        }
+        if (abs($total - 100.0) > 0.01) {
+            http_response_code(400);
+            echo json_encode(['status' => 'error', 'message' => 'Total seluruh bobot komponen harus tepat 100%.']);
+            break;
+        }
+        $stmtUpdW = $conn->prepare("UPDATE lms_gradebook_items SET weight_percent = ? WHERE id = ?");
+        foreach ($weights as $itemId => $w) {
+            $idInt = (int)$itemId;
+            $wFloat = (float)$w;
+            $stmtUpdW->bind_param("di", $wFloat, $idInt);
+            $stmtUpdW->execute();
+        }
+        echo json_encode(['status' => 'success', 'message' => 'Bobot penilaian berhasil diperbarui.']);
         break;
 
     case 'save_kaiwa_session':
@@ -170,8 +577,26 @@ switch ($action) {
         ]);
         break;
 
+    case 'kaiwa_sessions':
+        $userId = isset($_GET['user_id']) ? (int)$_GET['user_id'] : 0;
+        $sql = "SELECT ks.*, sc.title as scenario_title, sc.category as scenario_category FROM lms_kaiwa_sessions ks LEFT JOIN lms_kaiwa_scenarios sc ON sc.id = ks.scenario_id";
+        if ($userId > 0) {
+            $sql .= " WHERE ks.user_id = {$userId}";
+        }
+        $sql .= " ORDER BY ks.id DESC LIMIT 20";
+        $res = $conn->query($sql);
+        $sessions = [];
+        if ($res) {
+            while ($row = $res->fetch_assoc()) {
+                $sessions[] = $row;
+            }
+        }
+        echo json_encode(['status' => 'success', 'data' => $sessions]);
+        break;
+
     case 'enrollments':
-        // Ambil data enrollment nyata yang terdaftar di kelas (lms_class_enrollments)
+        lms_sync_students_from_web($conn, false);
+        // Ambil data enrollment nyata yang terdaftar di kelas (khusus Program Intensif & Dana Talang)
         $sql = "
             SELECT 
                 ce.id as enrollment_id,
@@ -192,6 +617,15 @@ switch ($action) {
             JOIN lms_classes c ON c.id = ce.class_id
             LEFT JOIN lms_courses co ON co.id = 1
             LEFT JOIN lms_enrollments e ON (e.class_id = ce.class_id AND (e.user_id = p.user_id OR e.user_id = p.id))
+            WHERE LOWER(COALESCE(p.program, '')) NOT LIKE '%sotsugyo%'
+              AND LOWER(COALESCE(p.program, '')) NOT LIKE '%shotsugyo%'
+              AND LOWER(COALESCE(p.program, '')) NOT LIKE '%alumni%'
+              AND LOWER(COALESCE(p.program, '')) NOT LIKE '%matching%'
+              AND (
+                  LOWER(COALESCE(p.program, '')) LIKE '%intensif%'
+                  OR LOWER(COALESCE(p.program, '')) LIKE '%talang%'
+                  OR LOWER(COALESCE(p.metode_pembayaran, '')) LIKE '%talang%'
+              )
             GROUP BY ce.id
             ORDER BY ce.id DESC
         ";
@@ -538,6 +972,7 @@ switch ($action) {
         break;
 
     case 'students':
+        $syncInfo = lms_sync_students_from_web($conn, false);
         $filter = $_GET['filter'] ?? 'all';
         $sql = "
             SELECT 
@@ -555,15 +990,19 @@ switch ($action) {
             FROM peserta_intensif p
             LEFT JOIN lms_class_enrollments ce ON ce.student_id = p.id
             LEFT JOIN lms_classes c ON c.id = ce.class_id
-            WHERE LOWER(p.program) NOT LIKE '%sotsugyo%'
-              AND LOWER(p.program) NOT LIKE '%shotsugyo%'
-              AND LOWER(p.program) NOT LIKE '%alumni%'
-              AND LOWER(p.program) NOT LIKE '%matching%'
-              AND LOWER(p.status) NOT LIKE '%alumni%'
-              AND LOWER(p.status) NOT LIKE '%sotsugyo%'
-              AND LOWER(p.status) NOT LIKE '%shotsugyo%'
-              AND LOWER(p.status) NOT LIKE '%matching%'
-              AND (LOWER(p.program) LIKE '%intensif%' OR LOWER(p.program) LIKE '%lanjutan%')
+            WHERE LOWER(COALESCE(p.program, '')) NOT LIKE '%sotsugyo%'
+              AND LOWER(COALESCE(p.program, '')) NOT LIKE '%shotsugyo%'
+              AND LOWER(COALESCE(p.program, '')) NOT LIKE '%alumni%'
+              AND LOWER(COALESCE(p.program, '')) NOT LIKE '%matching%'
+              AND LOWER(COALESCE(p.status, '')) NOT LIKE '%alumni%'
+              AND LOWER(COALESCE(p.status, '')) NOT LIKE '%sotsugyo%'
+              AND LOWER(COALESCE(p.status, '')) NOT LIKE '%shotsugyo%'
+              AND LOWER(COALESCE(p.status, '')) NOT LIKE '%matching%'
+              AND (
+                  LOWER(COALESCE(p.program, '')) LIKE '%intensif%'
+                  OR LOWER(COALESCE(p.program, '')) LIKE '%talang%'
+                  OR LOWER(COALESCE(p.metode_pembayaran, '')) LIKE '%talang%'
+              )
             ORDER BY p.id DESC
         ";
 
@@ -575,12 +1014,17 @@ switch ($action) {
                 $rawStat = strtolower(trim($row['raw_status'] ?? ''));
                 $invStat = strtolower(trim($row['invoice_status'] ?? ''));
                 $metode = strtolower(trim($row['metode_pembayaran'] ?? ''));
+                $progLower = strtolower(trim($row['program'] ?? ''));
+                $isDanaTalang = str_contains($progLower, 'talang') || str_contains($metode, 'talang');
 
-                // Logika: Siswa berhak menjadi siswa aktif intensif jika sudah bayar DP atau Lunas
-                $hasPaid = ($paid > 0) || ($invStat === 'paid') || ($invStat === 'partially paid') || (str_contains($metode, 'lunas')) || (str_contains($metode, 'dp'));
+                // Siswa resmi: sudah bayar DP/Lunas, berstatus Aktif, atau peserta Program Dana Talang
+                $hasPaid = ($paid > 0) || ($invStat === 'paid') || ($invStat === 'partially paid') || str_contains($metode, 'lunas') || str_contains($metode, 'dp') || $isDanaTalang;
 
                 if ($hasPaid) {
-                    if ($paid >= (float)$row['total_biaya'] || $invStat === 'paid' || $metode === 'cash lunas') {
+                    if ($isDanaTalang) {
+                        $paymentStatus = 'Dana Talang';
+                        $statusFormatted = 'Aktif (Dana Talang)';
+                    } elseif ($paid >= (float)$row['total_biaya'] || $invStat === 'paid' || $metode === 'cash lunas') {
                         $paymentStatus = 'Lunas';
                         $statusFormatted = 'Aktif (Lunas)';
                     } else {
@@ -628,10 +1072,12 @@ switch ($action) {
                 ];
             }
         }
-        echo json_encode(['status' => 'success', 'data' => $students]);
+        echo json_encode(['status' => 'success', 'data' => $students, 'sync_info' => $syncInfo]);
         break;
 
     case 'settings':
+        $actor = ed_start($conn);
+
         $conn->query("CREATE TABLE IF NOT EXISTS lms_settings (
             setting_key VARCHAR(64) PRIMARY KEY,
             setting_value TEXT NULL,
@@ -645,21 +1091,43 @@ switch ($action) {
             ('institution_name', 'LPK Creativa Bridging International'),
             ('curriculum_standard', 'Japan Foundation Standard (JF Standard) + Minna no Nihongo'),
             ('passing_grade', '75'),
-            ('model_engine', 'gemini-1.5-flash'),
+            ('model_engine', 'gemini-3.5-flash-lite'),
             ('tts_speed', '1.0'),
             ('academic_year', '2026/2027'),
             ('primary_language', 'Japanese (N5 - N2)')");
         }
 
         if ($_SERVER['REQUEST_METHOD'] === 'POST') {
+            if (!in_array($actor['role'] ?? '', ['admin', 'super_admin', 'admin_lms', 'lms_admin', 'lpk'], true)) {
+                http_response_code(403);
+                echo json_encode(['status' => 'error', 'message' => 'Hanya Administrator yang dapat mengubah konfigurasi AI & LMS.']);
+                break;
+            }
+
             $input = json_decode(file_get_contents('php://input'), true) ?: $_POST;
+            $allowedKeys = [
+                'institution_name',
+                'curriculum_standard',
+                'passing_grade',
+                'academic_year',
+                'primary_language',
+                'model_engine',
+                'tts_speed',
+                'gemini_api_key',
+                'openai_api_key',
+            ];
             $stmt = $conn->prepare("INSERT INTO lms_settings (setting_key, setting_value) VALUES (?, ?) ON DUPLICATE KEY UPDATE setting_value = VALUES(setting_value)");
-            foreach ($input as $k => $v) {
-                if (is_scalar($v)) {
-                    $valStr = (string)$v;
-                    $stmt->bind_param("ss", $k, $valStr);
-                    $stmt->execute();
+            foreach ($allowedKeys as $k) {
+                if (!array_key_exists($k, $input) || !is_scalar($input[$k])) {
+                    continue;
                 }
+                $valStr = trim((string)$input[$k]);
+                // Jangan menimpa API key yang sudah tersimpan jika kolom dibiarkan kosong
+                if (in_array($k, ['gemini_api_key', 'openai_api_key'], true) && $valStr === '') {
+                    continue;
+                }
+                $stmt->bind_param("ss", $k, $valStr);
+                $stmt->execute();
             }
 
             // Record to audit logs
@@ -672,21 +1140,41 @@ switch ($action) {
                 created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
             )");
             $ip = $_SERVER['REMOTE_ADDR'] ?? '127.0.0.1';
+            $actorName = (string)($actor['name'] ?? $actor['email'] ?? 'Administrator LMS');
             $act = 'Pembaruan Konfigurasi LMS';
-            $det = 'Parameter sistem dan kurikulum akademik diperbarui oleh Admin';
-            $stmtLog = $conn->prepare("INSERT INTO lms_audit_logs (user_name, action, details, ip_address) VALUES ('Administrator LMS', ?, ?, ?)");
-            $stmtLog->bind_param("sss", $act, $det, $ip);
+            $det = 'Parameter sistem dan konfigurasi percakapan AI diperbarui';
+            $stmtLog = $conn->prepare("INSERT INTO lms_audit_logs (user_name, action, details, ip_address) VALUES (?, ?, ?, ?)");
+            $stmtLog->bind_param("ssss", $actorName, $act, $det, $ip);
             $stmtLog->execute();
 
-            echo json_encode(['status' => 'success', 'message' => 'Pengaturan berhasil disimpan']);
+            echo json_encode(['status' => 'success', 'message' => 'Pengaturan berhasil disimpan aman']);
             break;
         }
 
         $res = $conn->query("SELECT * FROM lms_settings");
         $settings = [];
+        $maskSecret = static function (string $val): string {
+            $v = trim($val);
+            if ($v === '') return '';
+            $len = strlen($v);
+            if ($len <= 8) return str_repeat('*', $len);
+            return substr($v, 0, 4) . str_repeat('*', 6) . substr($v, -4);
+        };
         if ($res) {
             while ($row = $res->fetch_assoc()) {
-                $settings[$row['setting_key']] = $row['setting_value'];
+                $k = $row['setting_key'];
+                $v = (string)($row['setting_value'] ?? '');
+                if ($k === 'gemini_api_key') {
+                    $settings['has_gemini_key'] = trim($v) !== '';
+                    $settings['gemini_key_masked'] = $maskSecret($v);
+                    $settings['gemini_api_key'] = '';
+                } elseif ($k === 'openai_api_key') {
+                    $settings['has_openai_key'] = trim($v) !== '';
+                    $settings['openai_key_masked'] = $maskSecret($v);
+                    $settings['openai_api_key'] = '';
+                } else {
+                    $settings[$k] = $v;
+                }
             }
         }
         echo json_encode(['status' => 'success', 'data' => $settings]);
@@ -722,28 +1210,69 @@ switch ($action) {
         break;
 
     case 'analytics':
-        // Overview statistics
-        $programCount = $conn->query("SELECT COUNT(*) as c FROM lms_programs")->fetch_assoc()['c'] ?? 3;
-        $batchCount = $conn->query("SELECT COUNT(*) as c FROM lms_batches")->fetch_assoc()['c'] ?? 2;
-        $courseCount = $conn->query("SELECT COUNT(*) as c FROM lms_courses")->fetch_assoc()['c'] ?? 3;
-        $lessonCount = $conn->query("SELECT COUNT(*) as c FROM lms_lessons")->fetch_assoc()['c'] ?? 4;
-        $kaiwaSessionCount = $conn->query("SELECT COUNT(*) as c FROM lms_kaiwa_sessions")->fetch_assoc()['c'] ?? 0;
-        $activeStudents = $conn->query("SELECT COUNT(*) as c FROM peserta_intensif")->fetch_assoc()['c'] ?? 22;
-        $senseiCount = $conn->query("SELECT COUNT(*) as c FROM lms_sensei")->fetch_assoc()['c'] ?? 4;
-        $avgScore = $conn->query("SELECT AVG(score_overall) as a FROM lms_kaiwa_sessions")->fetch_assoc()['a'] ?? 4.8;
+        lms_sync_students_from_web($conn, false);
+        // Overview statistics (100% Real-Time Database khusus Intensif & Dana Talang)
+        $programCount = (int)($conn->query("SELECT COUNT(*) as c FROM lms_programs")->fetch_assoc()['c'] ?? 0);
+        $activeProgramCount = (int)($conn->query("SELECT COUNT(*) as c FROM lms_programs WHERE status IS NULL OR LOWER(status) = 'active'")->fetch_assoc()['c'] ?? 0);
+        $batchCount = (int)($conn->query("SELECT COUNT(*) as c FROM lms_batches")->fetch_assoc()['c'] ?? 0);
+        $activeBatchCount = (int)($conn->query("SELECT COUNT(*) as c FROM lms_batches WHERE status IS NULL OR LOWER(status) = 'active'")->fetch_assoc()['c'] ?? 0);
+        $courseCount = (int)($conn->query("SELECT COUNT(*) as c FROM lms_courses")->fetch_assoc()['c'] ?? 0);
+        $lessonCount = (int)($conn->query("SELECT COUNT(*) as c FROM lms_lessons")->fetch_assoc()['c'] ?? 0);
+        $senseiCount = (int)($conn->query("SELECT COUNT(*) as c FROM lms_sensei")->fetch_assoc()['c'] ?? 0);
+
+        $activeStudents = (int)($conn->query("SELECT COUNT(*) as c FROM peserta_intensif WHERE LOWER(COALESCE(status, 'aktif')) NOT LIKE '%alumni%' AND LOWER(COALESCE(status, 'aktif')) NOT LIKE '%sotsugyo%' AND LOWER(COALESCE(status, 'aktif')) NOT LIKE '%shotsugyo%' AND LOWER(COALESCE(status, 'aktif')) NOT LIKE '%matching%' AND LOWER(COALESCE(program, '')) NOT LIKE '%alumni%' AND LOWER(COALESCE(program, '')) NOT LIKE '%sotsugyo%' AND LOWER(COALESCE(program, '')) NOT LIKE '%shotsugyo%' AND LOWER(COALESCE(program, '')) NOT LIKE '%matching%' AND (LOWER(COALESCE(program, '')) LIKE '%intensif%' OR LOWER(COALESCE(program, '')) LIKE '%talang%' OR LOWER(COALESCE(metode_pembayaran, '')) LIKE '%talang%')")->fetch_assoc()['c'] ?? 0);
+        $enrolledStudents = (int)($conn->query("SELECT COUNT(DISTINCT student_id) as c FROM lms_class_enrollments WHERE LOWER(COALESCE(status, 'active')) = 'active'")->fetch_assoc()['c'] ?? 0);
+
+        $kaiwaRow = $conn->query("SELECT COUNT(*) as c, AVG(score_overall) as avg_all, AVG(score_grammar) as avg_g, AVG(score_vocabulary) as avg_v, AVG(score_fluency) as avg_f, AVG(score_naturalness) as avg_n FROM lms_kaiwa_sessions")->fetch_assoc();
+        $kaiwaSessionCount = (int)($kaiwaRow['c'] ?? 0);
+        $avgKaiwaRating = ($kaiwaSessionCount > 0 && $kaiwaRow['avg_all'] !== null) ? round((float)$kaiwaRow['avg_all'], 1) : 0;
+
+        $courseCompletionRate = 0.0;
+        $completionLabel = 'Belum ada progres kelas';
+        $ccRow = $conn->query("SELECT COUNT(*) as c, AVG(progress_percent) as avg_p FROM lms_course_completions")->fetch_assoc();
+        if ((int)($ccRow['c'] ?? 0) > 0 && $ccRow['avg_p'] !== null) {
+            $courseCompletionRate = round((float)$ccRow['avg_p'], 1);
+            $completionLabel = 'Rata-rata penyelesaian kursus';
+        } else {
+            $acRow = $conn->query("SELECT SUM(CASE WHEN status IN ('completed','passed') THEN 1 ELSE 0 END) as done_cnt FROM lms_activity_completions")->fetch_assoc();
+            $actTotal = (int)($conn->query("SELECT COUNT(*) as c FROM lms_activities")->fetch_assoc()['c'] ?? 0);
+            $doneAct = (int)($acRow['done_cnt'] ?? 0);
+            if ($doneAct > 0 && $actTotal > 0) {
+                $courseCompletionRate = min(100.0, round(($doneAct / ($actTotal * max(1, $enrolledStudents))) * 100, 1));
+                $completionLabel = 'Berdasarkan aktivitas selesai';
+            } else {
+                $clsRow = $conn->query("SELECT SUM(COALESCE(completed_meetings, 0)) as done_m, SUM(COALESCE(total_meetings, 0)) as tot_m FROM lms_classes WHERE status IS NULL OR LOWER(status) = 'active'")->fetch_assoc();
+                $doneM = (int)($clsRow['done_m'] ?? 0);
+                $totM = (int)($clsRow['tot_m'] ?? 0);
+                if ($totM > 0) {
+                    $courseCompletionRate = min(100.0, round(($doneM / $totM) * 100, 1));
+                    $completionLabel = "{$doneM} / {$totM} pertemuan kelas selesai";
+                }
+            }
+        }
 
         echo json_encode([
             'status' => 'success',
             'stats' => [
-                'total_programs' => (int)$programCount,
-                'total_batches' => max(2, (int)$batchCount),
-                'total_courses' => (int)$courseCount,
-                'total_lessons' => (int)$lessonCount,
-                'total_sensei' => (int)$senseiCount,
-                'total_kaiwa_sessions' => max(18, (int)$kaiwaSessionCount),
-                'avg_kaiwa_rating' => 4.8,
-                'active_students' => (int)$activeStudents,
-                'course_completion_rate' => 84.5
+                'total_programs' => $programCount,
+                'active_programs' => $activeProgramCount,
+                'total_batches' => $batchCount,
+                'active_batches' => $activeBatchCount,
+                'total_courses' => $courseCount,
+                'total_lessons' => $lessonCount,
+                'total_sensei' => $senseiCount,
+                'total_kaiwa_sessions' => $kaiwaSessionCount,
+                'avg_kaiwa_rating' => $avgKaiwaRating,
+                'kaiwa_pillars' => [
+                    'grammar' => ($kaiwaSessionCount > 0 && $kaiwaRow['avg_g'] !== null) ? round((float)$kaiwaRow['avg_g'], 1) : 0,
+                    'vocabulary' => ($kaiwaSessionCount > 0 && $kaiwaRow['avg_v'] !== null) ? round((float)$kaiwaRow['avg_v'], 1) : 0,
+                    'fluency' => ($kaiwaSessionCount > 0 && $kaiwaRow['avg_f'] !== null) ? round((float)$kaiwaRow['avg_f'], 1) : 0,
+                    'naturalness' => ($kaiwaSessionCount > 0 && $kaiwaRow['avg_n'] !== null) ? round((float)$kaiwaRow['avg_n'], 1) : 0,
+                ],
+                'active_students' => $activeStudents,
+                'enrolled_students' => $enrolledStudents,
+                'course_completion_rate' => $courseCompletionRate,
+                'completion_label' => $completionLabel
             ]
         ]);
         break;

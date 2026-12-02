@@ -1,7 +1,6 @@
 import { useState, useEffect } from "react";
 import Layout from "../../components/Layout";
 import {
-  GraduationCap,
   Plus,
   BookOpen,
   CheckCircle2,
@@ -95,7 +94,8 @@ export default function LmsProgram() {
           } else {
             Swal.fire("Gagal", json.message || "Gagal menyimpan", "error");
           }
-        } catch (e) {
+        } catch (err) {
+          void err;
           Swal.fire("Error", "Gagal menghubungi server", "error");
         }
       }
@@ -157,7 +157,8 @@ export default function LmsProgram() {
           } else {
             Swal.fire("Gagal", json.message || "Gagal menyimpan", "error");
           }
-        } catch (e) {
+        } catch (err) {
+          void err;
           Swal.fire("Error", "Gagal menghubungi server", "error");
         }
       }
@@ -188,7 +189,8 @@ export default function LmsProgram() {
           } else {
             Swal.fire("Gagal", json.message || "Gagal menghapus", "error");
           }
-        } catch (e) {
+        } catch (err) {
+          void err;
           Swal.fire("Error", "Gagal menghubungi server", "error");
         }
       }
@@ -216,10 +218,6 @@ export default function LmsProgram() {
           />
 
           <div className="relative z-10 max-w-2xl space-y-2">
-            <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-semibold bg-white/10 backdrop-blur-md border border-white/20 text-slate-200">
-              <GraduationCap className="w-3.5 h-3.5 text-slate-300" />
-              Tingkat 1 Hirarki LMS • Academic Program
-            </span>
             <h1 className="text-2xl md:text-3xl font-extrabold tracking-tight text-white">
               Manajemen Program Pelatihan
             </h1>

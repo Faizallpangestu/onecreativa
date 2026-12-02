@@ -50,7 +50,8 @@ export default function DashboardCreativa() {
       if (lmsRes?.status === 'success') {
         setLmsStats(lmsRes.stats);
       }
-    }).catch(e => {
+    }).catch((err) => {
+      void err;
       if (active) setError('Gagal memuat data akademik.');
     });
 
@@ -85,17 +86,10 @@ export default function DashboardCreativa() {
               }}
             />
 
-            <div className="relative z-10 max-w-2xl space-y-2">
-              <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full text-xs font-semibold bg-white/10 backdrop-blur-md border border-white/20 text-slate-200">
-                <Sparkles className="w-3.5 h-3.5" />
-                LMS Bahasa Jepang • Moodle + JF Standard + Minato & Latihan Percakapan
-              </div>
+            <div className="relative z-10 max-w-2xl">
               <h1 className="text-2xl md:text-3xl font-extrabold tracking-tight text-white">
                 {greet()}, <span className="text-amber-300">Admin LMS!</span>
               </h1>
-              <p className="text-xs md:text-sm text-slate-200/90 leading-relaxed font-normal">
-                Selamat datang di pusat komando akademik dan pembelajaran LPK Creativa Bridging International. Pantau hirarki kursus, pencapaian Can-do, latihan percakapan, dan kelulusan siswa.
-              </p>
             </div>
 
             <div className="relative z-10 flex items-center gap-4 self-start md:self-center shrink-0">
@@ -123,7 +117,7 @@ export default function DashboardCreativa() {
             </div>
           )}
 
-          {/* 4 PRIMARY METRIC CARDS */}
+          {/* 4 PRIMARY METRIC CARDS (REAL-TIME DB) */}
           <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
             <div className="bg-white rounded-2xl p-5 border border-slate-200/90 shadow-2xs hover:border-blue-300 transition-all">
               <div className="flex items-center justify-between">
@@ -133,9 +127,13 @@ export default function DashboardCreativa() {
                 </div>
               </div>
               <div className="text-2xl sm:text-3xl font-black text-slate-900 mt-2">
-                {lmsStats?.active_students ?? data?.students ?? 22}
+                {lmsStats ? lmsStats.active_students : (data?.students ?? '...')}
               </div>
-              <p className="text-[11px] text-slate-500 mt-1 font-medium">Terdaftar di batch aktif</p>
+              <p className="text-[11px] text-slate-500 mt-1 font-medium">
+                {lmsStats
+                  ? `${lmsStats.enrolled_students ?? 0} siswa terdaftar di rombel kelas`
+                  : 'Memuat data siswa...'}
+              </p>
             </div>
 
             <div className="bg-white rounded-2xl p-5 border border-slate-200/90 shadow-2xs hover:border-emerald-300 transition-all">
@@ -146,9 +144,13 @@ export default function DashboardCreativa() {
                 </div>
               </div>
               <div className="text-2xl sm:text-3xl font-black text-emerald-600 mt-2">
-                {lmsStats?.total_programs ?? 3} / {lmsStats?.total_batches ?? 2}
+                {lmsStats ? `${lmsStats.total_programs} / ${lmsStats.active_batches ?? lmsStats.total_batches}` : '...'}
               </div>
-              <p className="text-[11px] text-emerald-600 mt-1 font-medium">3 Program • 2 Batch berjalan</p>
+              <p className="text-[11px] text-emerald-600 mt-1 font-medium">
+                {lmsStats
+                  ? `${lmsStats.total_programs} Program • ${lmsStats.active_batches ?? lmsStats.total_batches} Batch berjalan`
+                  : 'Memuat program & batch...'}
+              </p>
             </div>
 
             <div className="bg-white rounded-2xl p-5 border border-slate-200/90 shadow-2xs hover:border-purple-300 transition-all">
@@ -159,9 +161,19 @@ export default function DashboardCreativa() {
                 </div>
               </div>
               <div className="text-2xl sm:text-3xl font-black text-purple-600 mt-2">
-                ⭐ {lmsStats?.avg_kaiwa_rating ?? 4.8} <span className="text-sm font-normal text-slate-400">/ 5.0</span>
+                {lmsStats
+                  ? (lmsStats.total_kaiwa_sessions > 0
+                    ? <>⭐ {Number(lmsStats.avg_kaiwa_rating).toFixed(1)} <span className="text-sm font-normal text-slate-400">/ 5.0</span></>
+                    : <>0.0 <span className="text-sm font-normal text-slate-400">/ 5.0</span></>)
+                  : '...'}
               </div>
-              <p className="text-[11px] text-purple-600 mt-1 font-medium">Evaluasi 4 pilar objektif</p>
+              <p className="text-[11px] text-purple-600 mt-1 font-medium">
+                {lmsStats
+                  ? (lmsStats.total_kaiwa_sessions > 0
+                    ? `Dari ${lmsStats.total_kaiwa_sessions} sesi percakapan`
+                    : 'Belum ada sesi percakapan')
+                  : 'Memuat evaluasi kaiwa...'}
+              </p>
             </div>
 
             <div className="bg-white rounded-2xl p-5 border border-slate-200/90 shadow-2xs hover:border-amber-300 transition-all">
@@ -172,9 +184,11 @@ export default function DashboardCreativa() {
                 </div>
               </div>
               <div className="text-2xl sm:text-3xl font-black text-amber-600 mt-2">
-                {lmsStats?.course_completion_rate ?? 84.5}%
+                {lmsStats ? `${lmsStats.course_completion_rate}%` : '...'}
               </div>
-              <p className="text-[11px] text-amber-600 mt-1 font-medium">Kriteria kehadiran & UKOM</p>
+              <p className="text-[11px] text-amber-600 mt-1 font-medium">
+                {lmsStats?.completion_label || 'Memuat progres kelas...'}
+              </p>
             </div>
           </div>
 

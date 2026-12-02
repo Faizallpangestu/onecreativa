@@ -4,6 +4,7 @@ header("Content-Type: application/json; charset=utf-8");
 require_once __DIR__ . '/../config/database.php';
 require_once __DIR__ . '/../services/api_session_guard.php';
 require_once __DIR__ . '/../services/rpa_automation.php';
+require_once __DIR__ . '/../services/lms_web_sync.php';
 
 if (PHP_SAPI === 'cli') {
     $_SERVER['REQUEST_METHOD'] = 'POST';
@@ -105,8 +106,10 @@ try {
 
     $inserted = 0;
     $updated = 0;
+    $deleted = 0;
     $createdInvoices = 0;
     $verifiedPayments = 0;
+    $eligibleWebIds = [];
     rpa_ensure_billing_columns($conn);
     rpa_ensure_automation_logs_table($conn);
     rpa_ensure_processed_table($conn);
@@ -114,87 +117,28 @@ try {
     foreach ($remoteData as $p) {
         if (!is_array($p)) continue;
 
-        $details = [];
-        if (!empty($p['details'])) {
-            if (is_array($p['details'])) {
-                $details = $p['details'];
-            } elseif (is_string($p['details'])) {
-                $parsedDet = json_decode($p['details'], true);
-                if (is_array($parsedDet)) $details = $parsedDet;
-            }
-        }
-
-        $name = trim((string)($p['nama'] ?? $p['name'] ?? $p['namaLengkap'] ?? $details['namaLengkap'] ?? ''));
-        if (!$name) continue;
-
-        $rawId = (int)($p['id'] ?? 0);
-
-        $phone = trim((string)($p['phone'] ?? $p['no_wa'] ?? $p['noWhatsapp'] ?? $details['noWhatsapp'] ?? ''));
-        $email = trim((string)($p['email'] ?? $details['email'] ?? ''));
-        $noKtp = trim((string)($p['noKtp'] ?? $p['no_ktp'] ?? $details['noKtp'] ?? ''));
-        $program = trim((string)($p['program'] ?? $p['programMinat'] ?? $details['programMinat'] ?? 'Intensif Offline'));
-        $rawStatus = trim((string)($p['status'] ?? 'Aktif'));
-
-        // ── 1. FILTER EKSKLUSI: Alumni, Matching Job, dan Sotsugyousei/Shotsugyosei TIDAK BOLEH MASUK ──
-        $programLower = strtolower($program);
-        $statusLower = strtolower($rawStatus);
-        $isExcluded = (
-            str_contains($programLower, 'sotsugyo') ||
-            str_contains($programLower, 'shotsugyo') ||
-            str_contains($programLower, 'alumni') ||
-            str_contains($programLower, 'matching') ||
-            str_contains($statusLower, 'alumni') ||
-            str_contains($statusLower, 'sotsugyo') ||
-            str_contains($statusLower, 'shotsugyo') ||
-            str_contains($statusLower, 'matching')
-        );
-        if ($isExcluded) {
-            // Bersihkan dari peserta_intensif jika sebelumnya sempat tersimpan
-            if ($rawId > 0) {
-                @mysqli_query($conn, "DELETE FROM peserta_intensif WHERE web_id = $rawId");
-            }
+        $classified = lms_classify_web_participant($p);
+        if ($classified === null) {
             continue;
         }
 
-        // ── 2. FILTER PROGRAM: Hanya siswa program Intensif atau Lanjutan ──
-        $isIntensif = (
-            str_contains($programLower, 'intensif') ||
-            str_contains($programLower, 'lanjutan')
-        );
-        if (!$isIntensif) {
-            continue;
-        }
+        $details = $classified['details'];
+        $name = $classified['name'];
+        $rawId = $classified['web_id'];
+        $eligibleWebIds[] = $rawId;
 
-        // ── 3. FILTER PEMBAYARAN: Wajib sudah membayar uang DP atau Lunas ──
+        $phone = $classified['phone'];
+        $email = $classified['email'];
+        $noKtp = $classified['no_ktp'];
+        $program = $classified['program'];
+
+        // ── 3. FILTER PEMBAYARAN: Wajib sudah bayar DP/Lunas atau Program Dana Talang ──
         $feeProofUrl = trim((string)($p['fee_proof_url'] ?? $details['fee_proof_url'] ?? ''));
         $feeStatus = trim((string)($p['fee_status'] ?? $details['fee_status'] ?? ''));
         $feeAmount = (float)($p['fee_amount'] ?? $details['fee_amount'] ?? 0);
         $payStatus = trim((string)($p['payment_status'] ?? $details['payment_status'] ?? ''));
-        $metodePembayaran = trim((string)($details['metodePembayaran'] ?? $p['metodePembayaran'] ?? $p['metode_pembayaran'] ?? $p['tipe_pembayaran'] ?? ''));
-        if ($metodePembayaran === '') {
-            if (stripos($program, 'cicil') !== false) {
-                $metodePembayaran = 'Cicilan';
-            } else {
-                $metodePembayaran = 'Full Payment';
-            }
-        }
-        $metodeLower = strtolower($metodePembayaran);
-        $feeStatusLower = strtolower($feeStatus);
-        $payStatusLower = strtolower($payStatus);
-
-        $hasPaidRemote = (
-            $feeAmount > 0 ||
-            !empty($feeProofUrl) ||
-            str_contains($feeStatusLower, 'lunas') ||
-            str_contains($feeStatusLower, 'cicil') ||
-            str_contains($feeStatusLower, 'dp') ||
-            str_contains($feeStatusLower, 'verif') ||
-            str_contains($payStatusLower, 'paid') ||
-            str_contains($payStatusLower, 'lunas') ||
-            str_contains($metodeLower, 'cash lunas') ||
-            str_contains($metodeLower, 'lunas') ||
-            str_contains($metodeLower, 'dp')
-        );
+        $metodePembayaran = $classified['metode_pembayaran'];
+        $hasPaidRemote = $classified['has_paid_remote'];
 
         if (!$hasPaidRemote && $rawId > 0) {
             $webIdLike = '%"web_id":' . $rawId . '%';
@@ -204,18 +148,13 @@ try {
             }
         }
 
-        if (!$hasPaidRemote) {
-            // Belum bayar DP atau Lunas -> Jangan ditarik ke peserta intensif
-            continue;
-        }
-
         $isCicilanStudent = (stripos($metodePembayaran, 'cicil') !== false || stripos($metodePembayaran, 'dp') !== false);
         $totalBiaya = (float)($p['total_biaya'] ?? $details['total_biaya'] ?? 0);
         if ($totalBiaya <= 0) {
             $totalBiaya = $isCicilanStudent ? 15000000.00 : 12000000.00;
         }
 
-        $status = 'Aktif';
+        $status = $hasPaidRemote ? 'Aktif' : $classified['status'];
         $kota = trim((string)($p['kotaDomisili'] ?? $p['kota'] ?? $details['kotaDomisili'] ?? 'Cianjur'));
         $lokasi = trim((string)($p['lokasiTinggal'] ?? $details['lokasiTinggal'] ?? ''));
         $alamatLengkap = trim((string)($details['alamatLengkap'] ?? ''));
@@ -572,6 +511,19 @@ try {
         }
     }
 
+    // Mirror delete: hapus siswa dari web sync yang sudah dihapus di creativabridging.com atau bukan Intensif/Dana Talang
+    if (count($remoteData) > 0) {
+        $deleted = lms_purge_stale_peserta($conn, $eligibleWebIds);
+    }
+
+    // Catat timestamp sinkronisasi terakhir untuk LMS
+    $nowTs = (string)time();
+    if ($stTs = $conn->prepare("INSERT INTO lms_settings (setting_key, setting_value) VALUES ('last_web_sync_at', ?) ON DUPLICATE KEY UPDATE setting_value = VALUES(setting_value)")) {
+        $stTs->bind_param("s", $nowTs);
+        $stTs->execute();
+        $stTs->close();
+    }
+
     // Ambil data terbaru setelah sync
     $allStudents = [];
     $res = mysqli_query($conn, "SELECT id, nama_lengkap AS name, nama_lengkap AS nama, no_wa, no_wa AS kontak, email, no_ktp, program, metode_pembayaran, total_biaya, status, kota, provinsi, negara, alamat, nis, batch, level, web_id, source, created_at FROM peserta_intensif WHERE source = 'creativabridging.com' OR web_id IS NOT NULL ORDER BY id DESC");
@@ -582,10 +534,11 @@ try {
 
     echo json_encode([
         'status' => 'success',
-        'message' => "Data siswa dan invoice berhasil disinkronkan. $inserted siswa ditambahkan, $updated siswa diperbarui, $createdInvoices invoice dibuat, dan $verifiedPayments pembayaran diverifikasi.",
+        'message' => "Data siswa berhasil disinkronkan dari creativabridging.com (Intensif & Dana Talang). $inserted ditambahkan, $updated diperbarui, $deleted dihapus, $createdInvoices invoice dibuat, $verifiedPayments pembayaran diverifikasi.",
         'total' => count($allStudents),
         'inserted' => $inserted,
         'updated' => $updated,
+        'deleted' => $deleted,
         'created_invoices' => $createdInvoices,
         'verified_payments' => $verifiedPayments,
         'students' => $allStudents

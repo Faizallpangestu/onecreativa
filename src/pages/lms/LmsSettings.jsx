@@ -1,11 +1,12 @@
 import { useState, useEffect } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
+import axios from "axios";
 import Layout from "../../components/Layout";
-import { 
-  Settings, 
-  Sliders, 
-  ShieldCheck, 
-  CheckCircle2, 
+import {
+  Settings,
+  Sliders,
+  ShieldCheck,
+  CheckCircle2,
   Save,
   Key,
   Mic,
@@ -25,17 +26,17 @@ export default function LmsSettings() {
   const navigate = useNavigate();
 
   // Determine initial active tab from route path
-  const getInitialTab = () => {
-    if (location.pathname.includes("rubrik")) return "rubrik";
-    if (location.pathname.includes("ai-settings")) return "ai";
-    if (location.pathname.includes("audit-log")) return "audit";
+  const resolveTabFromPath = (pathname) => {
+    if (pathname.includes("rubrik")) return "rubrik";
+    if (pathname.includes("ai-settings")) return "ai";
+    if (pathname.includes("audit-log")) return "audit";
     return "general";
   };
 
-  const [activeTab, setActiveTab] = useState(getInitialTab());
-  const [loading, setLoading] = useState(true);
+  const [activeTab, setActiveTab] = useState(() => resolveTabFromPath(location.pathname));
+  const [_loading, setLoading] = useState(true);
   const [auditLogs, setAuditLogs] = useState([]);
-  
+
   // Real Form State from DB
   const [formData, setFormData] = useState({
     institution_name: "LPK Creativa Bridging International",
@@ -43,13 +44,18 @@ export default function LmsSettings() {
     passing_grade: "75",
     academic_year: "2026/2027",
     primary_language: "Japanese (N5 - N2)",
-    model_engine: "gemini-1.5-flash",
+    model_engine: "gemini-3.5-flash-lite",
     tts_speed: "1.0",
-    gemini_api_key: ""
+    gemini_api_key: "",
+    openai_api_key: "",
+    has_gemini_key: false,
+    has_openai_key: false,
+    gemini_key_masked: "",
+    openai_key_masked: ""
   });
 
   useEffect(() => {
-    setActiveTab(getInitialTab());
+    setActiveTab(resolveTabFromPath(location.pathname));
   }, [location.pathname]);
 
   useEffect(() => {
@@ -60,10 +66,15 @@ export default function LmsSettings() {
   const fetchRealSettings = async () => {
     try {
       setLoading(true);
-      const res = await fetch("/api/lms_academic.php?action=settings");
-      const json = await res.json();
-      if (json.status === "success" && json.data) {
-        setFormData(prev => ({ ...prev, ...json.data }));
+      const res = await axios.get("/api/lms_academic.php?action=settings");
+      const json = res.data;
+      if (json?.status === "success" && json.data) {
+        setFormData(prev => ({
+          ...prev,
+          ...json.data,
+          gemini_api_key: "",
+          openai_api_key: ""
+        }));
       }
     } catch (e) {
       console.error("Gagal mengambil pengaturan:", e);
@@ -94,27 +105,24 @@ export default function LmsSettings() {
 
   const handleSave = async () => {
     try {
-      const res = await fetch("/api/lms_academic.php?action=settings", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(formData)
-      });
-      const json = await res.json();
-      if (json.status === "success") {
-        Swal.fire("Tersimpan!", "Pengaturan parameter sistem & kurikulum berhasil disimpan secara permanen di database.", "success");
+      const res = await axios.post("/api/lms_academic.php?action=settings", formData);
+      const json = res.data;
+      if (json?.status === "success") {
+        Swal.fire("Tersimpan!", "Pengaturan parameter sistem & API Key berhasil disimpan aman di server.", "success");
+        fetchRealSettings();
         fetchRealAuditLogs();
       } else {
-        Swal.fire("Gagal", json.message || "Gagal menyimpan", "error");
+        Swal.fire("Gagal", json?.message || "Gagal menyimpan", "error");
       }
-    } catch (e) {
-      Swal.fire("Error", "Gagal menghubungi server", "error");
+    } catch (err) {
+      Swal.fire("Error", err.response?.data?.message || "Gagal menghubungi server", "error");
     }
   };
 
   return (
     <Layout appearance={{}}>
       <div className="p-4 sm:p-6 lg:p-8 max-w-7xl mx-auto space-y-6">
-        
+
         {/* HERO BANNER */}
         <div className="relative rounded-3xl bg-gradient-to-r from-[#0d2238] via-[#0f2e4d] to-[#143d63] shadow-md overflow-hidden text-white p-6 md:p-8 flex flex-col md:flex-row items-start md:items-center justify-between gap-6 min-h-[160px]">
           {/* Photo on Right with Smooth Mask */}
@@ -166,11 +174,10 @@ export default function LmsSettings() {
               <button
                 key={tab.id}
                 onClick={() => handleTabClick(tab.id)}
-                className={`inline-flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer ${
-                  isActive
-                    ? "bg-blue-600 text-white shadow-md shadow-blue-200"
-                    : "bg-white text-slate-600 hover:bg-slate-100 border border-slate-200"
-                }`}
+                className={`inline-flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer ${isActive
+                  ? "bg-blue-600 text-white shadow-md shadow-blue-200"
+                  : "bg-white text-slate-600 hover:bg-slate-100 border border-slate-200"
+                  }`}
               >
                 <TabIcon className="w-3.5 h-3.5" />
                 <span>{tab.label}</span>
@@ -274,12 +281,13 @@ export default function LmsSettings() {
               <div>
                 <label className="font-bold text-slate-700 block mb-1">Mesin Model Percakapan</label>
                 <select
-                  value={formData.model_engine || "gemini-1.5-flash"}
+                  value={formData.model_engine || "gemini-3.5-flash-lite"}
                   onChange={(e) => setFormData({ ...formData, model_engine: e.target.value })}
                   className="w-full p-2.5 rounded-xl border border-slate-200 bg-slate-50/50 focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-500 text-slate-800 font-medium"
                 >
-                  <option value="gemini-1.5-flash">Gemini 1.5 Flash (Respons Cepat & Akurasi Multimodal)</option>
-                  <option value="gemini-2.0-flash">Gemini 2.0 Flash (Audio Suara Natural Jepang)</option>
+                  <option value="gemini-3.5-flash-lite">Gemini 3.5 Flash Lite (Aktif, Cepat &amp; Akurat)</option>
+                  <option value="gemini-3.5-flash">Gemini 3.5 Flash (Percakapan Natural)</option>
+                  <option value="gemini-flash-latest">Gemini Flash Latest (Auto-Update)</option>
                   <option value="gpt-4o-mini">OpenAI GPT-4o Mini</option>
                 </select>
               </div>
@@ -298,15 +306,41 @@ export default function LmsSettings() {
               </div>
 
               <div>
-                <label className="font-bold text-slate-700 block mb-1">API Key Gateway</label>
+                <div className="flex items-center justify-between mb-1">
+                  <label className="font-bold text-slate-700">Google Gemini API Key</label>
+                  {formData.has_gemini_key && (
+                    <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200">
+                      Tersimpan Aman ({formData.gemini_key_masked})
+                    </span>
+                  )}
+                </div>
                 <input
                   type="password"
-                  placeholder="AIzaSy... (Tersimpan aman di environment server)"
+                  placeholder={formData.has_gemini_key ? "Biarkan kosong untuk tetap memakai key tersimpan, atau tempel key baru (AIzaSy...)" : "AIzaSy... (Dari aistudio.google.com)"}
                   value={formData.gemini_api_key || ""}
                   onChange={(e) => setFormData({ ...formData, gemini_api_key: e.target.value })}
                   className="w-full p-2.5 rounded-xl border border-slate-200 bg-slate-50/50 focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-500 text-slate-800 font-medium"
                 />
-                <span className="text-[11px] text-slate-400 mt-1 block">Tersimpan aman di backend server Creativa (tidak terlihat publik).</span>
+                <span className="text-[11px] text-slate-400 mt-1 block">Disimpan tersembunyi di server backend &amp; tidak pernah dikirim ulang ke browser publik.</span>
+              </div>
+
+              <div>
+                <div className="flex items-center justify-between mb-1">
+                  <label className="font-bold text-slate-700">OpenAI GPT API Key (Opsional / Cadangan)</label>
+                  {formData.has_openai_key && (
+                    <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200">
+                      Tersimpan Aman ({formData.openai_key_masked})
+                    </span>
+                  )}
+                </div>
+                <input
+                  type="password"
+                  placeholder={formData.has_openai_key ? "Biarkan kosong untuk tetap memakai key tersimpan, atau tempel key baru (sk-...)" : "sk-proj-... (Dari platform.openai.com/api-keys)"}
+                  value={formData.openai_api_key || ""}
+                  onChange={(e) => setFormData({ ...formData, openai_api_key: e.target.value })}
+                  className="w-full p-2.5 rounded-xl border border-slate-200 bg-slate-50/50 focus:bg-white focus:outline-none focus:ring-2 focus:ring-blue-500 text-slate-800 font-medium"
+                />
+                <span className="text-[11px] text-slate-400 mt-1 block">Aktif otomatis saat Anda memilih model OpenAI GPT-4o Mini tanpa menimpa key Gemini.</span>
               </div>
             </div>
 

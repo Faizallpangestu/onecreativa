@@ -37,32 +37,60 @@ import {
   X,
   Save,
   Trash2,
-  Check
+  Check,
+  RefreshCw
 } from 'lucide-react';
 
 export default function LpkIntensif() {
   const [students, setStudents] = useState(() => getStoredStudents());
   const [selectedIds, setSelectedIds] = useState([]);
   const [loading, setLoading] = useState(false);
+  const [syncingWeb, setSyncingWeb] = useState(false);
 
-  // Sinkronisasi otomatis dari database dan event perubahan data
-  useEffect(() => {
-    const fetchStudentsFromDb = async () => {
-      try {
-        setLoading(true);
-        const res = await fetch('/api/lms_academic.php?action=students');
-        const json = await res.json();
-        if (json.status === 'success' && Array.isArray(json.data) && json.data.length > 0) {
-          setStudents(json.data);
-          saveStoredStudents(json.data);
-        }
-      } catch (err) {
-        console.error('Gagal mengambil data siswa dari backend:', err);
-      } finally {
-        setLoading(false);
+  const fetchStudentsFromDb = async () => {
+    try {
+      setLoading(true);
+      const res = await fetch('/api/lms_academic.php?action=students');
+      const json = await res.json();
+      if (json.status === 'success' && Array.isArray(json.data)) {
+        setStudents(json.data);
+        saveStoredStudents(json.data);
       }
-    };
+    } catch (err) {
+      console.error('Gagal mengambil data siswa dari backend:', err);
+    } finally {
+      setLoading(false);
+    }
+  };
 
+  const handleForceSyncWeb = async () => {
+    if (syncingWeb) return;
+    try {
+      setSyncingWeb(true);
+      const syncRes = await fetch('/api/lms_academic.php?action=sync_web_students');
+      const syncJson = await syncRes.json();
+      await fetchStudentsFromDb();
+      if (syncJson?.status === 'success') {
+        const d = syncJson.data || {};
+        Swal.fire({
+          toast: true,
+          position: 'top-end',
+          icon: 'success',
+          title: `Sinkron creativabridging.com: +${d.inserted ?? 0} baru, ${d.updated ?? 0} update, -${d.deleted ?? 0} terhapus`,
+          showConfirmButton: false,
+          timer: 2800
+        });
+      }
+    } catch (err) {
+      console.error('Gagal sinkronisasi web:', err);
+      Swal.fire('Gagal Sinkron', 'Tidak dapat terhubung ke creativabridging.com saat ini.', 'error');
+    } finally {
+      setSyncingWeb(false);
+    }
+  };
+
+  // Sinkronisasi otomatis dari database & creativabridging.com
+  useEffect(() => {
     fetchStudentsFromDb();
 
     const handleSync = () => {
@@ -116,10 +144,12 @@ export default function LpkIntensif() {
     avatar: ''
   });
 
-  // Helper: Filter ketat khusus program intensif (Keluarkan Matching Job & Sotsugyousei)
+  // Helper: Filter ketat khusus Program Intensif & Dana Talang (Keluarkan Matching Job, Sotsugyousei, Alumni)
   const isIntensifOnly = (s) => {
     const prog = (s?.program || '').toLowerCase();
-    return !prog.includes('matching') && !prog.includes('sotsugy');
+    const pay = (s?.paymentStatus || s?.metode_pembayaran || '').toLowerCase();
+    if (prog.includes('matching') || prog.includes('sotsugy') || prog.includes('alumni')) return false;
+    return prog.includes('intensif') || prog.includes('talang') || pay.includes('talang');
   };
 
   // Calculate Stat Summary
@@ -262,7 +292,7 @@ export default function LpkIntensif() {
     const resolvedAvatar = getAvatarFromEmail(formData.email, formData.name);
 
     if (formMode === 'create') {
-      const newEntry = addStoredStudent({
+      addStoredStudent({
         ...formData,
         avatar: resolvedAvatar
       });
@@ -475,6 +505,18 @@ export default function LpkIntensif() {
                   <option value="Lulus Program">Lulus Program</option>
                 </select>
               </div>
+
+              {/* Sinkron Web Button */}
+              <button
+                type="button"
+                onClick={handleForceSyncWeb}
+                disabled={syncingWeb || loading}
+                className="px-3.5 py-2.5 bg-white border border-slate-200/90 hover:bg-slate-50 text-slate-700 font-bold text-xs rounded-2xl shadow-2xs transition cursor-pointer flex items-center gap-1.5 active:scale-95 disabled:opacity-60"
+                title="Tarik & sinkron data terbaru dari creativabridging.com (khusus Intensif & Dana Talang)"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 text-blue-600 ${syncingWeb ? 'animate-spin' : ''}`} />
+                <span className="hidden sm:inline">{syncingWeb ? 'Menyinkron...' : 'Sinkron Web'}</span>
+              </button>
 
               {/* Download Excel Button */}
               <button

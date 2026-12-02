@@ -16,14 +16,14 @@ import {
 
 export default function LmsAnalytics() {
   const [stats, setStats] = useState({
-    total_programs: 3,
-    total_batches: 2,
-    total_courses: 3,
-    total_lessons: 4,
-    total_kaiwa_sessions: 15,
-    avg_kaiwa_rating: 4.4,
-    active_students: 22,
-    course_completion_rate: 84.5
+    total_programs: 0,
+    total_batches: 0,
+    total_courses: 0,
+    total_lessons: 0,
+    total_kaiwa_sessions: 0,
+    avg_kaiwa_rating: 0,
+    active_students: 0,
+    course_completion_rate: 0
   });
 
   useEffect(() => {
@@ -83,7 +83,9 @@ export default function LmsAnalytics() {
               <Users className="w-4 h-4 text-blue-600" />
             </div>
             <div className="text-2xl font-black text-slate-900">{stats.active_students}</div>
-            <p className="text-[11px] text-emerald-600 font-semibold mt-1">100% Terdaftar Kelas</p>
+            <p className="text-[11px] text-emerald-600 font-semibold mt-1">
+              {stats.enrolled_students ?? 0} Terdaftar Rombel Kelas
+            </p>
           </div>
 
           <div className="bg-white p-5 rounded-2xl border border-slate-200/90 shadow-2xs">
@@ -92,7 +94,9 @@ export default function LmsAnalytics() {
               <TrendingUp className="w-4 h-4 text-emerald-600" />
             </div>
             <div className="text-2xl font-black text-slate-900">{stats.course_completion_rate}%</div>
-            <p className="text-[11px] text-slate-500 font-medium mt-1">Target Kurikulum</p>
+            <p className="text-[11px] text-slate-500 font-medium mt-1">
+              {stats.completion_label || "Progres Kurikulum Aktif"}
+            </p>
           </div>
 
           <div className="bg-white p-5 rounded-2xl border border-slate-200/90 shadow-2xs">
@@ -128,10 +132,10 @@ export default function LmsAnalytics() {
 
           <div className="grid grid-cols-1 sm:grid-cols-4 gap-4 pt-2">
             {[
-              { name: "Grammar (Tata Bahasa)", score: 4.4, desc: "Pola ~wa ~desu, bentuk masu, partikel ni/de/wo" },
-              { name: "Vocabulary (Kosakata)", score: 4.2, desc: "Kekayaan kotoba & kesesuaian topik modul" },
-              { name: "Fluency (Kelancaran)", score: 4.1, desc: "Kecepatan respon suara & minim pause" },
-              { name: "Naturalness (Kewajaran)", score: 4.3, desc: "Aisatsu, intonasi sopan, dan nuansa alami" },
+              { name: "Grammar (Tata Bahasa)", score: stats.kaiwa_pillars?.grammar ?? 0, desc: "Pola ~wa ~desu, bentuk masu, partikel ni/de/wo" },
+              { name: "Vocabulary (Kosakata)", score: stats.kaiwa_pillars?.vocabulary ?? 0, desc: "Kekayaan kotoba & kesesuaian topik modul" },
+              { name: "Fluency (Kelancaran)", score: stats.kaiwa_pillars?.fluency ?? 0, desc: "Kecepatan respon suara & minim pause" },
+              { name: "Naturalness (Kewajaran)", score: stats.kaiwa_pillars?.naturalness ?? 0, desc: "Aisatsu, intonasi sopan, dan nuansa alami" },
             ].map((pilar, idx) => (
               <div key={idx} className="p-4 rounded-xl border border-slate-100 bg-slate-50/70 space-y-2">
                 <span className="text-xs font-bold text-slate-800">{pilar.name}</span>

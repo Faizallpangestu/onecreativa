@@ -1,17 +1,15 @@
 import { useState } from "react";
 import Layout from "../../components/Layout";
-import { 
-  Headphones, 
-  BookOpen, 
-  PenTool, 
-  Mic, 
-  Play, 
-  Pause, 
-  Volume2, 
-  CheckCircle2, 
-  RotateCcw,
-  Sparkles,
-  Award
+import {
+  Headphones,
+  BookOpen,
+  PenTool,
+  Mic,
+  Play,
+  Pause,
+  Volume2,
+  CheckCircle2,
+  Sparkles
 } from "lucide-react";
 import Swal from "sweetalert2";
 import kyotoStreet from "../../assets/kyoto_street.jpg";
@@ -85,11 +83,10 @@ export default function LmsSkillsHub({ initialTab = "listening" }) {
               <button
                 key={item.id}
                 onClick={() => setActiveTab(item.id)}
-                className={`p-4 rounded-2xl border text-left transition-all cursor-pointer ${
-                  isSelected
+                className={`p-4 rounded-2xl border text-left transition-all cursor-pointer ${isSelected
                     ? "bg-purple-50/80 border-purple-400 ring-2 ring-purple-500/20 shadow-xs"
                     : "bg-white border-slate-200/90 hover:border-slate-300"
-                }`}
+                  }`}
               >
                 <div className="flex items-center justify-between mb-2">
                   <div className={`p-2 rounded-xl ${isSelected ? "bg-purple-600 text-white" : "bg-slate-100 text-slate-600"}`}>
@@ -166,9 +163,9 @@ export default function LmsSkillsHub({ initialTab = "listening" }) {
             </div>
             <div className="p-5 rounded-2xl bg-amber-50/50 border border-amber-200 font-sans text-slate-800 leading-relaxed space-y-2">
               <p className="font-bold text-base">はじめまして。</p>
-              <p>わたしは　アリです。インドネシアの　ジャカルタから　きました。</p>
-              <p>いま、LPK Creativaの　がくせいです。にほんごを　べんきょうして　います。</p>
-              <p>どうぞ　よろしく　おねがいします。</p>
+              <p>わたしは アリです。インドネシアの ジャカルタから きました。</p>
+              <p>いま、LPK Creativaの がくせいです。にほんごを べんきょうして います。</p>
+              <p>どうぞ よろしく おねがいします。</p>
             </div>
           </div>
         )}
@@ -179,6 +176,12 @@ export default function LmsSkillsHub({ initialTab = "listening" }) {
               <span className="text-xs font-bold text-amber-600 uppercase tracking-wider">Latihan Sakubun • Naskah Menulis</span>
               <h3 className="text-base font-bold text-slate-900 mt-0.5">Tuliskan Naskah Perkenalan Dirimu (Minimal 4 Kalimat)</h3>
             </div>
+            {submittedWriting && (
+              <div className="p-3 bg-emerald-50 border border-emerald-200 rounded-xl text-xs text-emerald-800 font-semibold flex items-center gap-2">
+                <CheckCircle2 className="w-4 h-4 text-emerald-600 flex-shrink-0" />
+                Naskah Sakubun Anda telah dikirimkan ke Sensei untuk dikoreksi.
+              </div>
+            )}
             <textarea
               rows={5}
               value={writingText}
@@ -191,7 +194,7 @@ export default function LmsSkillsHub({ initialTab = "listening" }) {
                 onClick={handleWritingSubmit}
                 className="px-5 py-2 text-xs font-bold text-white bg-purple-600 hover:bg-purple-700 rounded-xl shadow-md transition cursor-pointer"
               >
-                Kirim ke Sensei
+                {submittedWriting ? "Kirim Ulang ke Sensei" : "Kirim ke Sensei"}
               </button>
             </div>
           </div>

@@ -1,20 +1,11 @@
-import { useState, useMemo, useEffect } from 'react';
+import { useState, useMemo, useEffect, useCallback } from 'react';
 import { Link } from 'react-router-dom';
+import axios from 'axios';
 import Layout from '../../components/Layout';
 import bannerImg from '../../assets/fuji_pagoda_banner.jpg';
 import Swal from 'sweetalert2';
 import * as XLSX from 'xlsx';
-import {
-  getStoredTasks,
-  addStoredTask,
-  updateStoredTask,
-  getTaskSubmissionsForTask,
-  saveStudentGrade,
-  ensureRealStudentsLoaded,
-  isClassMatching
-} from '../../services/lmsStudentData';
-
-const REAL_CLASSES = ['Semua Kelas', 'N5 Pagi', 'N4 A - PAGI', 'Kelas Persiapan Mensetsu & Matching Job'];
+import { getAvatarFromEmail } from '../../services/lmsStudentData';
 import {
   GraduationCap,
   FileText,
@@ -70,250 +61,254 @@ export default function LmsTugas() {
   const [previewFeedback, setPreviewFeedback] = useState('');
   const [previewZoom, setPreviewZoom] = useState(100);
 
-  // Master Task Data & Task List
-  const [taskList, setTaskList] = useState(() => getStoredTasks());
-  const [taskData, setTaskData] = useState(() => {
-    const list = getStoredTasks();
-    return list[0] || {
-      id: 'task-1',
-      title: 'Kuis Kosakata Bab 2',
-      subtitle: 'Latihan kosakata baru yang mencakup tema makanan, minuman, dan aktivitas sehari-hari.',
-      classRoom: 'N5',
-      type: 'Quiz',
-      createdDate: '12 Okt 2026',
-      createdDateTime: '12 Oktober 2026, 09:00',
-      deadline: '20 Okt 2026, 23:59',
-      deadlineDateTime: '20 Oktober 2026, 23:59',
-      status: 'Aktif',
-      description: 'Latihan kosakata baru yang mencakup tema makanan, minuman, dan aktivitas sehari-hari. Kerjakan dengan teliti dan pastikan jawaban yang diberikan sesuai dengan materi.',
-      totalPoints: 100,
-      criteria: [
-        { name: 'Ketepatan jawaban', weight: 40 },
-        { name: 'Kelengkapan jawaban', weight: 30 },
-        { name: 'Kerapihan & struktur', weight: 20 },
-        { name: 'Pemahaman materi', weight: 10 }
-      ]
-    };
+  // Real MySQL Tasks, Classes & Enrolled Submissions State
+  const [classesList, setClassesList] = useState([]);
+  const [taskList, setTaskList] = useState([]);
+  const [loadingTasks, setLoadingTasks] = useState(true);
+  const [taskData, setTaskData] = useState({
+    id: 0,
+    title: 'Memuat Daftar Tugas...',
+    subtitle: 'Mengambil data tugas dan siswa kelas terdaftar dari database.',
+    classId: 0,
+    classRoom: '-',
+    type: 'Tugas Individu',
+    createdDate: '-',
+    createdDateTime: '-',
+    deadline: '-',
+    deadlineDateTime: '-',
+    status: 'Aktif',
+    description: '',
+    totalPoints: 100,
+    criteria: [
+      { name: 'Ketepatan materi & kaidah', weight: 40 },
+      { name: 'Kelengkapan jawaban', weight: 30 },
+      { name: 'Kerapihan & format pengerjaan', weight: 20 },
+      { name: 'Ketepatan waktu submit', weight: 10 }
+    ]
   });
 
-  // Students list state linked with real registered students
-  const [studentsList, setStudentsList] = useState(() => {
-    const active = getStoredTasks()[0] || taskData;
-    return getTaskSubmissionsForTask(active.id, active.classRoom);
-  });
-
+  const [studentsList, setStudentsList] = useState([]);
   const [selectedStudentIds, setSelectedStudentIds] = useState([]);
   const [searchQuery, setSearchQuery] = useState('');
   const [filterStatus, setFilterStatus] = useState('ALL'); // 'ALL' | 'Sudah Dinilai' | 'Belum Dinilai'
   const [sortBy, setSortBy] = useState('terbaru');
   const [currentPage, setCurrentPage] = useState(1);
   const [itemsPerPage, setItemsPerPage] = useState(10);
-  const [selectedClassFilter, setSelectedClassFilter] = useState('Semua Kelas');
+  const [selectedClassFilter, setSelectedClassFilter] = useState('ALL'); // 'ALL' | String(classId)
+
+  const mapSubmissionsWithAvatar = (subs = []) =>
+    subs.map((s) => ({
+      ...s,
+      fileSize: s.fileSize || 'PDF / Online',
+      avatar: getAvatarFromEmail(s.email, s.name)
+    }));
+
+  const fetchTugasData = useCallback(async (preferredTaskId = null) => {
+    try {
+      setLoadingTasks(true);
+      const res = await axios.get('/api/lms_academic.php?action=tugas_list');
+      if (res.data?.status === 'success') {
+        const cls = res.data.classes || [];
+        const tks = res.data.tasks || [];
+        setClassesList(cls);
+        setTaskList(tks);
+
+        if (tks.length > 0) {
+          setTaskData((prev) => {
+            const targetId = preferredTaskId ?? prev.id;
+            const picked = tks.find((t) => Number(t.id) === Number(targetId)) || tks[0];
+            setStudentsList(mapSubmissionsWithAvatar(picked.submissions || []));
+            return picked;
+          });
+        } else {
+          setStudentsList([]);
+        }
+      }
+    } catch (err) {
+      console.error('Gagal memuat daftar tugas dari database:', err);
+      Swal.fire({
+        toast: true,
+        position: 'top-end',
+        icon: 'error',
+        title: 'Gagal memuat data tugas dari server',
+        showConfirmButton: false,
+        timer: 2500
+      });
+    } finally {
+      setLoadingTasks(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    fetchTugasData();
+  }, [fetchTugasData]);
 
   // Filter tugas berdasarkan kelas yang dipilih
   const displayedTaskList = useMemo(() => {
-    if (selectedClassFilter === 'Semua Kelas') return taskList;
-    return taskList.filter(t => isClassMatching(t.classRoom, selectedClassFilter));
+    if (selectedClassFilter === 'ALL') return taskList;
+    return taskList.filter((t) => String(t.classId) === String(selectedClassFilter));
   }, [taskList, selectedClassFilter]);
 
   // Handler beralih kelas secara instan
-  const handleFilterByClass = (cls) => {
-    setSelectedClassFilter(cls);
-    if (cls === 'Semua Kelas') {
-      const active = taskList[0] || taskData;
-      setTaskData(active);
-      setStudentsList(getTaskSubmissionsForTask(active.id, active.classRoom));
+  const handleFilterByClass = (clsId) => {
+    setSelectedClassFilter(clsId);
+    setCurrentPage(1);
+    const matches = clsId === 'ALL' ? taskList : taskList.filter((t) => String(t.classId) === String(clsId));
+    if (matches.length > 0) {
+      setTaskData(matches[0]);
+      setStudentsList(mapSubmissionsWithAvatar(matches[0].submissions || []));
     } else {
-      const matchingTask = taskList.find(t => isClassMatching(t.classRoom, cls));
-      if (matchingTask) {
-        setTaskData(matchingTask);
-        setStudentsList(getTaskSubmissionsForTask(matchingTask.id, matchingTask.classRoom));
-      } else {
-        const placeholder = {
-          id: `task-${String(cls).toLowerCase().replace(/[^a-z0-9]/g, '-')}-${taskList.length + 1}`,
-          title: `Tugas Pembelajaran ${cls}`,
-          subtitle: `Tugas aktif untuk siswa terdaftar di ${cls}`,
-          classRoom: cls,
-          type: 'Tugas Individu',
-          createdDate: new Intl.DateTimeFormat('id-ID', { day: 'numeric', month: 'short', year: 'numeric' }).format(new Date()),
-          createdDateTime: 'Hari Ini',
-          deadline: '28 Nov 2026, 23:59',
-          deadlineDateTime: '28 November 2026, 23:59',
-          status: 'Aktif',
-          description: `Selesaikan tugas modul untuk kelas ${cls} dan kumpulkan sebelum batas waktu.`,
-          totalPoints: 100,
-          criteria: [
-            { name: 'Ketepatan materi & kaidah', weight: 40 },
-            { name: 'Kelengkapan jawaban', weight: 30 },
-            { name: 'Kerapihan tulisan', weight: 20 },
-            { name: 'Ketepatan waktu submit', weight: 10 }
-          ]
-        };
-        setTaskData(placeholder);
-        setStudentsList(getTaskSubmissionsForTask(placeholder.id, cls));
-      }
+      const targetCls = classesList.find((c) => String(c.id) === String(clsId));
+      setTaskData((prev) => ({
+        ...prev,
+        id: 0,
+        title: `Belum Ada Tugas di ${targetCls?.name || 'Kelas Ini'}`,
+        subtitle: 'Klik tombol "+ Tambah Tugas" untuk menerbitkan tugas baru ke kelas ini.',
+        classId: Number(clsId) || 0,
+        classRoom: targetCls?.name || '-'
+      }));
+      setStudentsList([]);
     }
   };
 
-  // Sinkronisasi otomatis dengan data siswa dan tugas
-  useEffect(() => {
-    let isMounted = true;
-    const refreshData = () => {
-      const currentTasks = getStoredTasks();
-      setTaskList(currentTasks);
-      setTaskData(prev => {
-        const found = currentTasks.find(t => t.id === prev.id) || currentTasks[0] || prev;
-        const subs = getTaskSubmissionsForTask(found.id, found.classRoom);
-        setStudentsList(subs);
-        return found;
-      });
-    };
-
-    ensureRealStudentsLoaded().then(() => {
-      if (isMounted) refreshData();
-    });
-
-    refreshData();
-    window.addEventListener('lms_data_sync', refreshData);
-    window.addEventListener('storage', refreshData);
-    return () => {
-      isMounted = false;
-      window.removeEventListener('lms_data_sync', refreshData);
-      window.removeEventListener('storage', refreshData);
-    };
-  }, []);
-
   // Form State for Create / Edit Task
   const [formTask, setFormTask] = useState({
-    title: taskData.title,
-    classRoom: taskData.classRoom,
-    bab: 'Bab 2 - Kosakata',
+    title: '',
+    classId: '',
+    bab: 'Bab 1 - Aksara & Kosakata',
     type: 'Tugas Individu',
-    description: taskData.description,
-    startDate: '2026-10-15',
-    startTime: '00:00',
-    deadlineDate: '2026-10-20',
+    description: '',
+    startDate: '2026-11-12',
+    startTime: '08:00',
+    deadlineDate: '2026-12-20',
     deadlineTime: '23:59',
     showInCalendar: true,
     totalPoints: 100,
-    fileAttachment: {
-      name: 'Soal_Latihan_Kosakata_Bab2.pdf',
-      size: '1.8 MB',
-      type: 'PDF'
-    }
+    fileAttachment: null
   });
 
   // Switch Active Task
   const handleSelectTask = (taskId) => {
-    const found = taskList.find(t => String(t.id) === String(taskId));
+    const found = taskList.find((t) => String(t.id) === String(taskId));
     if (found) {
       setTaskData(found);
-      setStudentsList(getTaskSubmissionsForTask(found.id, found.classRoom));
+      setStudentsList(mapSubmissionsWithAvatar(found.submissions || []));
+      setCurrentPage(1);
     }
   };
 
   // Handle Score Input Change
   const handleScoreChange = (id, newScore) => {
-    setStudentsList(prev => prev.map(s => {
-      if (s.id === id) {
-        return {
-          ...s,
-          score: newScore === '' ? '' : Math.min(100, Math.max(0, Number(newScore) || 0))
-        };
-      }
-      return s;
-    }));
+    setStudentsList((prev) =>
+      prev.map((s) => {
+        if (s.id === id) {
+          return {
+            ...s,
+            score: newScore === '' ? '' : Math.min(100, Math.max(0, Number(newScore) || 0))
+          };
+        }
+        return s;
+      })
+    );
   };
 
-  // Handle Save / Submit Single Grade
-  const handleSaveStudentGrade = (student) => {
+  // Handle Save / Submit Single Grade directly to MySQL -> Gradebook
+  const handleSaveStudentGrade = async (student) => {
     const numericScore = Number(student.score);
-    if (student.score === '' || isNaN(numericScore)) {
+    if (student.score === '' || Number.isNaN(numericScore)) {
       Swal.fire('Nilai Kosong', 'Silakan masukkan nilai angka (0 - 100).', 'warning');
       return;
     }
+    if (!taskData?.id) {
+      Swal.fire('Tugas Belum Dipilih', 'Buat atau pilih tugas terlebih dahulu.', 'warning');
+      return;
+    }
 
-    setStudentsList(prev => prev.map(s => {
-      if (s.id === student.id) {
-        return {
-          ...s,
-          score: numericScore,
-          status: 'Sudah Dinilai'
-        };
+    try {
+      const res = await axios.post('/api/lms_academic.php?action=save_task_grade', {
+        task_id: taskData.id,
+        student_id: student.id,
+        score: numericScore,
+        feedback: student.feedback || ''
+      });
+      if (res.data?.status === 'success') {
+        await fetchTugasData(taskData.id);
+        Swal.fire({
+          icon: 'success',
+          title: 'Masuk ke Database & Gradebook!',
+          html: `Nilai <b>${numericScore}/100</b> untuk <b>${student.name}</b> sudah tersimpan di MySQL & otomatis tampil di Gradebook, Nilai Siswa, dan Leaderboard.`,
+          toast: true,
+          position: 'top-end',
+          timer: 2600,
+          showConfirmButton: false
+        });
       }
-      return s;
-    }));
-
-    saveStudentGrade(taskData.id, student.id, {
-      score: numericScore,
-      feedback: student.feedback || ''
-    });
-
-    Swal.fire({
-      icon: 'success',
-      title: 'Nilai Berhasil Disimpan!',
-      html: `Nilai <b>${numericScore}/100</b> untuk <b>${student.name}</b> telah disimpan dan otomatis disinkronkan ke Nilai & Leaderboard.`,
-      toast: true,
-      position: 'top-end',
-      timer: 1800,
-      showConfirmButton: false
-    });
+    } catch (err) {
+      Swal.fire(
+        'Gagal Menyimpan Nilai',
+        err.response?.data?.message || 'Terjadi kesalahan saat menyimpan ke database.',
+        'error'
+      );
+    }
   };
 
   // Buka Pratinjau Lembar Jawaban (PDF Viewer & Koreksi Modal)
   const handleOpenPreview = (student) => {
     setPreviewStudent(student);
-    setPreviewScore(student.score !== null && student.score !== undefined && student.score !== '' ? student.score : 85);
+    setPreviewScore(student.score !== null && student.score !== undefined && student.score !== '' ? student.score : '');
     setPreviewFeedback(student.feedback || '');
     setPreviewZoom(100);
   };
 
-  // Simpan Nilai & Feedback dari Panel Modal Pratinjau
-  const handleSavePreviewGrade = () => {
-    if (!previewStudent) return;
+  // Simpan Nilai & Feedback dari Panel Modal Pratinjau langsung ke MySQL
+  const handleSavePreviewGrade = async () => {
+    if (!previewStudent || !taskData?.id) return;
     const numericScore = Number(previewScore);
-    if (previewScore === '' || isNaN(numericScore)) {
+    if (previewScore === '' || Number.isNaN(numericScore)) {
       Swal.fire('Nilai Kosong', 'Silakan masukkan nilai angka yang valid (0 - 100).', 'warning');
       return;
     }
     const finalScore = Math.min(100, Math.max(0, numericScore));
-    setStudentsList(prev => prev.map(s => {
-      if (s.id === previewStudent.id) {
-        return {
-          ...s,
-          score: finalScore,
-          status: 'Sudah Dinilai',
-          feedback: previewFeedback
-        };
+    try {
+      const res = await axios.post('/api/lms_academic.php?action=save_task_grade', {
+        task_id: taskData.id,
+        student_id: previewStudent.id,
+        score: finalScore,
+        feedback: previewFeedback
+      });
+      if (res.data?.status === 'success') {
+        await fetchTugasData(taskData.id);
+        setPreviewStudent((prev) =>
+          prev
+            ? {
+              ...prev,
+              score: finalScore,
+              status: 'Sudah Dinilai',
+              feedback: previewFeedback
+            }
+            : null
+        );
+        Swal.fire({
+          icon: 'success',
+          title: 'Nilai & Evaluasi Disimpan ke Gradebook!',
+          text: `Nilai ${finalScore} untuk ${previewStudent.name} telah disimpan ke database MySQL.`,
+          timer: 1800,
+          showConfirmButton: false
+        });
       }
-      return s;
-    }));
-
-    saveStudentGrade(taskData.id, previewStudent.id, {
-      score: finalScore,
-      feedback: previewFeedback
-    });
-
-    setPreviewStudent(prev => prev ? {
-      ...prev,
-      score: finalScore,
-      status: 'Sudah Dinilai',
-      feedback: previewFeedback
-    } : null);
-
-    Swal.fire({
-      icon: 'success',
-      title: 'Nilai & Evaluasi Berhasil Disimpan!',
-      text: `Nilai ${finalScore} untuk ${previewStudent.name} telah disimpan ke sistem.`,
-      timer: 1800,
-      showConfirmButton: false
-    });
+    } catch (err) {
+      Swal.fire(
+        'Gagal Menyimpan',
+        err.response?.data?.message || 'Tidak dapat menyimpan nilai ke server.',
+        'error'
+      );
+    }
   };
 
   // Unduh Berkas Jawaban Siswa
   const handleDownloadPdf = (student) => {
     const element = document.createElement('a');
-    const fileContent = `=================================================================\n LEMBAR JAWABAN TUGAS SISWA - LPK CREATIVA BRIDGING INTERNATIONAL\n=================================================================\nNama Lengkap     : ${student.name}\nNomor Induk      : ${student.studentId || '-'}\nKelas / Rombel   : ${student.classRoom}\nNama Tugas       : ${taskData.title}\nJenis Tugas      : ${taskData.type}\nWaktu Pengumpulan: ${student.submittedAt}\nStatus Evaluasi  : ${student.status}\nNilai Diperoleh  : ${student.score || '-'}/100\n\nCATATAN & EVALUASI SENSEI:\n${student.feedback || 'Tugas telah diverifikasi dan memenuhi standar pembelajaran LPK Creativa.'}\n\n=================================================================\nDokumen resmi evaluasi LMS LPK Creativa Bridging International.\n`;
+    const fileContent = `=================================================================\n LEMBAR JAWABAN TUGAS SISWA - LPK CREATIVA BRIDGING INTERNATIONAL\n=================================================================\nNama Lengkap     : ${student.name}\nNomor Induk      : ${student.studentId || '-'}\nKelas / Rombel   : ${student.classRoom}\nNama Tugas       : ${taskData.title}\nJenis Tugas      : ${taskData.type}\nWaktu Pengumpulan: ${student.submittedAt}\nStatus Evaluasi  : ${student.status}\nNilai Diperoleh  : ${student.score !== '' ? student.score : '-'}/100\n\nCATATAN & EVALUASI SENSEI:\n${student.feedback || 'Tugas telah diverifikasi dan memenuhi standar pembelajaran LPK Creativa.'}\n\n=================================================================\nDokumen resmi evaluasi LMS LPK Creativa Bridging International.\n`;
     const file = new Blob([fileContent], { type: 'text/plain;charset=utf-8' });
     element.href = URL.createObjectURL(file);
     element.download = student.fileName ? student.fileName.replace(/\.pdf$/, '.txt') : `Tugas_${student.name.replace(/\s+/g, '_')}.txt`;
@@ -322,46 +317,42 @@ export default function LmsTugas() {
     document.body.removeChild(element);
   };
 
-  // AI Assistant: Generate Auto Feedback
-  const handleAiAutoFeedback = () => {
-    if (studentsList.length === 0) {
-      Swal.fire('Belum Ada Siswa', 'Belum ada data siswa terdaftar. Tambahkan siswa di menu Data Siswa terlebih dahulu.', 'info');
+  // Simpan Feedback Otomatis untuk siswa kelas yang belum dinilai langsung ke MySQL
+  const handleAiAutoFeedback = async () => {
+    if (!taskData?.id || studentsList.length === 0) {
+      Swal.fire('Belum Ada Siswa', 'Belum ada siswa terdaftar di kelas tugas ini.', 'info');
       return;
     }
-
-    Swal.fire({
-      title: '🤖 AI Feedback Otomatis',
-      text: 'AI sedang menganalisis lembar jawaban siswa dan menghasilkan catatan evaluasi sesuai kriteria...',
-      allowOutsideClick: false,
-      didOpen: () => {
-        Swal.showLoading();
-        setTimeout(() => {
-          setStudentsList(prev => prev.map(s => {
-            if (s.status === 'Belum Dinilai' && (s.score === '' || s.score === null)) {
-              saveStudentGrade(taskData.id, s.id, {
-                score: 85,
-                feedback: 'AI: Jawaban kosakata tepat sasaran, pemakaian partikel wo dan ni sudah sesuai kaidah.'
-              });
-              return {
-                ...s,
-                score: 85,
-                status: 'Sudah Dinilai',
-                feedback: 'AI: Jawaban kosakata tepat sasaran, pemakaian partikel wo dan ni sudah sesuai kaidah.'
-              };
-            }
-            return s;
-          }));
-
-          Swal.fire({
-            icon: 'success',
-            title: 'Feedback AI Berhasil Dibuat!',
-            html: 'Seluruh lembar jawaban siswa telah dievaluasi secara otomatis oleh AI Sensei. Nilai dan umpan balik telah tersimpan ke sistem.',
-            timer: 2500,
-            showConfirmButton: false
-          });
-        }, 1200);
-      }
-    });
+    const ungraded = studentsList.filter(
+      (s) => s.status !== 'Sudah Dinilai' && (s.score === '' || s.score === null)
+    );
+    if (ungraded.length === 0) {
+      Swal.fire('Sudah Dinilai Semua', 'Seluruh siswa di kelas tugas ini sudah memiliki nilai.', 'info');
+      return;
+    }
+    const feedbackNote = 'Evaluasi otomatis: Ketepatan materi dan struktur penulisan sudah baik.';
+    try {
+      await Promise.all(
+        ungraded.map((s) =>
+          axios.post('/api/lms_academic.php?action=save_task_grade', {
+            task_id: taskData.id,
+            student_id: s.id,
+            score: 85,
+            feedback: feedbackNote
+          })
+        )
+      );
+      await fetchTugasData(taskData.id);
+      Swal.fire({
+        icon: 'success',
+        title: 'Penilaian Tersimpan ke Gradebook!',
+        html: `${ungraded.length} siswa di kelas <b>${taskData.classRoom}</b> telah dinilai dan masuk ke MySQL Gradebook.`,
+        timer: 2200,
+        showConfirmButton: false
+      });
+    } catch (err) {
+      Swal.fire('Gagal', err.response?.data?.message || 'Gagal menyimpan evaluasi otomatis.', 'error');
+    }
   };
 
   // Export Rekap Nilai ke Excel
@@ -416,7 +407,7 @@ export default function LmsTugas() {
   const { avgClassScore, highestScore, lowestScore, passRate } = useMemo(() => {
     const graded = studentsList.filter(s => s.score !== '' && s.score !== null && !isNaN(Number(s.score)));
     if (graded.length === 0) {
-      return { avgClassScore: '85.0', highestScore: 85, lowestScore: 85, passRate: 100 };
+      return { avgClassScore: '0.0', highestScore: 0, lowestScore: 0, passRate: 0 };
     }
     const scores = graded.map(s => Number(s.score));
     const sum = scores.reduce((a, b) => a + b, 0);
@@ -445,30 +436,23 @@ export default function LmsTugas() {
 
   // Open Edit Task Modal
   const handleOpenEdit = () => {
-    const [dDate, dTime] = (taskData.deadline || '2026-11-28, 23:59').split(',').map(s => s.trim());
+    if (!taskData?.id) {
+      handleOpenCreate();
+      return;
+    }
     setFormTask({
       title: taskData.title,
-      classRoom: taskData.classRoom || 'N5 Pagi',
-      bab: taskData.bab || 'Bab 1 - Pengenalan',
+      classId: String(taskData.classId || classesList[0]?.id || ''),
+      bab: taskData.bab || 'Bab 1 - Aksara & Kosakata',
       type: taskData.type || 'Tugas Individu',
       description: taskData.description || '',
-      startDate: taskData.startDate || '2026-11-12',
-      startTime: taskData.startTime || '08:00',
-      deadlineDate: dDate || '2026-11-28',
-      deadlineTime: dTime || '23:59',
+      startDate: '2026-11-12',
+      startTime: '08:00',
+      deadlineDate: taskData.dueDateRaw || '2026-12-20',
+      deadlineTime: taskData.dueTimeRaw || '23:59',
       showInCalendar: true,
       totalPoints: taskData.totalPoints || 100,
-      criteria: taskData.criteria ? JSON.parse(JSON.stringify(taskData.criteria)) : [
-        { name: 'Ketepatan goresan (Hitsujun)', weight: 40 },
-        { name: 'Kerapihan & bentuk huruf', weight: 30 },
-        { name: 'Kelengkapan aksara', weight: 20 },
-        { name: 'Ketepatan waktu submit', weight: 10 }
-      ],
-      fileAttachment: taskData.fileAttachment || {
-        name: `Lembar_Soal_${taskData.title.replace(/\s+/g, '_')}.pdf`,
-        size: '1.8 MB',
-        type: 'PDF'
-      }
+      fileAttachment: null
     });
     setEditorMode('edit');
     setIsEditorOpen(true);
@@ -476,65 +460,67 @@ export default function LmsTugas() {
 
   // Open Create Task Modal
   const handleOpenCreate = () => {
+    const defaultClassId =
+      selectedClassFilter !== 'ALL'
+        ? String(selectedClassFilter)
+        : String(classesList[0]?.id || '');
     setFormTask({
       title: '',
-      classRoom: selectedClassFilter !== 'Semua Kelas' ? selectedClassFilter : 'N5 Pagi',
+      classId: defaultClassId,
       bab: 'Bab 1 - Hiragana & Aksara Dasar',
       type: 'Tugas Individu',
       description: 'Selesaikan lembar latihan modul berikut dengan cermat dan kumpulkan sebelum batas waktu pengumpulan.',
       startDate: '2026-11-22',
       startTime: '08:00',
-      deadlineDate: '2026-11-30',
+      deadlineDate: '2026-12-20',
       deadlineTime: '23:59',
       showInCalendar: true,
       totalPoints: 100,
-      criteria: [
-        { name: 'Ketepatan materi & kaidah', weight: 40 },
-        { name: 'Kelengkapan jawaban', weight: 30 },
-        { name: 'Kerapihan & format pengerjaan', weight: 20 },
-        { name: 'Ketepatan waktu pengumpulan', weight: 10 }
-      ],
       fileAttachment: null
     });
     setEditorMode('create');
     setIsEditorOpen(true);
   };
 
-  // Save Task (Create or Edit)
-  const handleSaveTaskForm = () => {
+  // Save Task (Create or Edit) to MySQL
+  const handleSaveTaskForm = async () => {
     if (!formTask.title.trim()) {
       Swal.fire('Judul Diperlukan', 'Silakan masukkan judul tugas.', 'warning');
       return;
     }
-
-    if (editorMode === 'create') {
-      const created = addStoredTask(formTask);
-      const all = getStoredTasks();
-      setTaskList(all);
-      setTaskData(created);
-      setStudentsList(getTaskSubmissionsForTask(created.id, created.classRoom));
-    } else {
-      updateStoredTask(taskData.id, formTask);
-      const all = getStoredTasks();
-      setTaskList(all);
-      setTaskData(prev => ({
-        ...prev,
-        ...formTask,
-        deadline: `${formTask.deadlineDate}, ${formTask.deadlineTime}`,
-        deadlineDateTime: `${formTask.deadlineDate}, ${formTask.deadlineTime}`
-      }));
-      setStudentsList(getTaskSubmissionsForTask(taskData.id, formTask.classRoom));
+    if (!formTask.classId) {
+      Swal.fire('Kelas Diperlukan', 'Silakan pilih kelas target tugas.', 'warning');
+      return;
     }
 
-    setIsEditorOpen(false);
-
-    Swal.fire({
-      icon: 'success',
-      title: editorMode === 'create' ? 'Tugas Berhasil Dibuat!' : 'Tugas Berhasil Diperbarui!',
-      html: `Tugas <b>"${formTask.title}"</b> telah disimpan dan terhubung ke siswa kelas <b>${formTask.classRoom}</b>.`,
-      timer: 1800,
-      showConfirmButton: false
-    });
+    try {
+      const dueStr = formTask.deadlineDate
+        ? `${formTask.deadlineDate} ${formTask.deadlineTime || '23:59'}:00`
+        : '';
+      const res = await axios.post('/api/lms_academic.php?action=save_task', {
+        id: editorMode === 'edit' ? taskData.id : 0,
+        class_id: Number(formTask.classId),
+        title: formTask.title.trim(),
+        subtitle: `Tugas kelas (${formTask.bab || 'Umum'})`,
+        description: formTask.description,
+        type: formTask.type,
+        total_points: Number(formTask.totalPoints) || 100,
+        due_date: dueStr
+      });
+      if (res.data?.status === 'success') {
+        setIsEditorOpen(false);
+        await fetchTugasData(res.data.id || taskData.id);
+        Swal.fire({
+          icon: 'success',
+          title: editorMode === 'create' ? 'Tugas Dibuat di Database!' : 'Tugas Diperbarui!',
+          text: `Tugas "${formTask.title}" tersimpan dan langsung terhubung ke siswa terdaftar di kelas tersebut.`,
+          timer: 1800,
+          showConfirmButton: false
+        });
+      }
+    } catch (err) {
+      Swal.fire('Gagal Menyimpan Tugas', err.response?.data?.message || 'Terjadi kesalahan server.', 'error');
+    }
   };
 
   return (
@@ -629,17 +615,27 @@ export default function LmsTugas() {
                 <GraduationCap className="w-4 h-4 text-blue-600" />
                 <span>Pilih Kelas Siswa:</span>
               </span>
-              {REAL_CLASSES.map(cls => (
+              <button
+                type="button"
+                onClick={() => handleFilterByClass('ALL')}
+                className={`px-3.5 py-1.5 rounded-xl text-xs font-bold transition-all shrink-0 cursor-pointer ${selectedClassFilter === 'ALL'
+                  ? 'bg-blue-600 text-white shadow-xs'
+                  : 'bg-slate-50 text-slate-600 hover:bg-slate-100 border border-slate-200'
+                  }`}
+              >
+                Semua Kelas
+              </button>
+              {classesList.map((cls) => (
                 <button
-                  key={cls}
+                  key={cls.id}
                   type="button"
-                  onClick={() => handleFilterByClass(cls)}
-                  className={`px-3.5 py-1.5 rounded-xl text-xs font-bold transition-all shrink-0 cursor-pointer ${selectedClassFilter === cls
-                      ? 'bg-blue-600 text-white shadow-xs'
-                      : 'bg-slate-50 text-slate-600 hover:bg-slate-100 border border-slate-200'
+                  onClick={() => handleFilterByClass(String(cls.id))}
+                  className={`px-3.5 py-1.5 rounded-xl text-xs font-bold transition-all shrink-0 cursor-pointer ${String(selectedClassFilter) === String(cls.id)
+                    ? 'bg-blue-600 text-white shadow-xs'
+                    : 'bg-slate-50 text-slate-600 hover:bg-slate-100 border border-slate-200'
                     }`}
                 >
-                  {cls}
+                  {cls.name} ({cls.enrolled_count})
                 </button>
               ))}
             </div>
@@ -647,13 +643,20 @@ export default function LmsTugas() {
             <div className="flex items-center gap-2">
               <span className="text-[11px] font-bold text-slate-400">Pilih Tugas:</span>
               <select
-                value={taskData.id}
+                value={taskData.id || ''}
                 onChange={(e) => handleSelectTask(e.target.value)}
-                className="text-xs font-bold text-blue-700 bg-blue-50/90 border border-blue-200 rounded-xl px-2.5 py-1.5 outline-none cursor-pointer hover:border-blue-400"
+                disabled={loadingTasks || displayedTaskList.length === 0}
+                className="text-xs font-bold text-blue-700 bg-blue-50/90 border border-blue-200 rounded-xl px-2.5 py-1.5 outline-none cursor-pointer hover:border-blue-400 disabled:opacity-60"
               >
-                {displayedTaskList.map(t => (
-                  <option key={t.id} value={t.id}>{t.title} ({t.classRoom})</option>
-                ))}
+                {displayedTaskList.length === 0 ? (
+                  <option value="">Belum ada tugas di kelas ini</option>
+                ) : (
+                  displayedTaskList.map((t) => (
+                    <option key={t.id} value={t.id}>
+                      {t.title} ({t.classRoom})
+                    </option>
+                  ))
+                )}
               </select>
             </div>
           </div>
@@ -1149,53 +1152,66 @@ export default function LmsTugas() {
                   </table>
                 </div>
 
-                {/* Pagination Controls (Persis Gambar) */}
-                <div className="flex items-center justify-between text-xs text-slate-500 pt-2 flex-wrap gap-2">
-                  <div className="flex items-center gap-1">
-                    <button
-                      type="button"
-                      disabled={currentPage === 1}
-                      onClick={() => setCurrentPage(prev => Math.max(1, prev - 1))}
-                      className="p-1.5 rounded-lg border border-slate-200 hover:bg-slate-50 disabled:opacity-40"
-                    >
-                      <ChevronLeft className="w-3.5 h-3.5" />
-                    </button>
-                    {[1, 2, 3, 4, 5].map(pg => (
-                      <button
-                        key={pg}
-                        type="button"
-                        onClick={() => setCurrentPage(pg)}
-                        className={`w-7 h-7 rounded-lg font-bold text-xs transition ${currentPage === pg
-                          ? 'bg-blue-600 text-white shadow-2xs'
-                          : 'hover:bg-slate-100 text-slate-700'
-                          }`}
-                      >
-                        {pg}
-                      </button>
-                    ))}
-                    <button
-                      type="button"
-                      disabled={currentPage === 5}
-                      onClick={() => setCurrentPage(prev => Math.min(5, prev + 1))}
-                      className="p-1.5 rounded-lg border border-slate-200 hover:bg-slate-50 disabled:opacity-40"
-                    >
-                      <ChevronRight className="w-3.5 h-3.5" />
-                    </button>
-                  </div>
+                {/* Pagination Controls */}
+                {(() => {
+                  const totalFiltered = filteredStudents.length;
+                  const totalPages = Math.max(1, Math.ceil(totalFiltered / itemsPerPage));
+                  const safePage = Math.min(currentPage, totalPages);
+                  const startNum = totalFiltered === 0 ? 0 : (safePage - 1) * itemsPerPage + 1;
+                  const endNum = Math.min(totalFiltered, safePage * itemsPerPage);
+                  const pageNums = Array.from({ length: totalPages }, (_, idx) => idx + 1);
+                  return (
+                    <div className="flex items-center justify-between text-xs text-slate-500 pt-2 flex-wrap gap-2">
+                      <div className="flex items-center gap-1">
+                        <button
+                          type="button"
+                          disabled={safePage === 1}
+                          onClick={() => setCurrentPage(prev => Math.max(1, prev - 1))}
+                          className="p-1.5 rounded-lg border border-slate-200 hover:bg-slate-50 disabled:opacity-40 cursor-pointer"
+                        >
+                          <ChevronLeft className="w-3.5 h-3.5" />
+                        </button>
+                        {pageNums.map(pg => (
+                          <button
+                            key={pg}
+                            type="button"
+                            onClick={() => setCurrentPage(pg)}
+                            className={`w-7 h-7 rounded-lg font-bold text-xs transition cursor-pointer ${safePage === pg
+                              ? 'bg-blue-600 text-white shadow-2xs'
+                              : 'hover:bg-slate-100 text-slate-700'
+                              }`}
+                          >
+                            {pg}
+                          </button>
+                        ))}
+                        <button
+                          type="button"
+                          disabled={safePage >= totalPages}
+                          onClick={() => setCurrentPage(prev => Math.min(totalPages, prev + 1))}
+                          className="p-1.5 rounded-lg border border-slate-200 hover:bg-slate-50 disabled:opacity-40 cursor-pointer"
+                        >
+                          <ChevronRight className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
 
-                  <div className="flex items-center gap-2">
-                    <span>Menampilkan 1-10 dari 35 siswa</span>
-                    <select
-                      value={itemsPerPage}
-                      onChange={(e) => setItemsPerPage(Number(e.target.value))}
-                      className="p-1 bg-white border border-slate-200 rounded-lg text-xs font-semibold cursor-pointer"
-                    >
-                      <option value={10}>10 / halaman</option>
-                      <option value={20}>20 / halaman</option>
-                      <option value={50}>50 / halaman</option>
-                    </select>
-                  </div>
-                </div>
+                      <div className="flex items-center gap-2">
+                        <span>Menampilkan {startNum}-{endNum} dari {totalFiltered} siswa</span>
+                        <select
+                          value={itemsPerPage}
+                          onChange={(e) => {
+                            setItemsPerPage(Number(e.target.value));
+                            setCurrentPage(1);
+                          }}
+                          className="p-1 bg-white border border-slate-200 rounded-lg text-xs font-semibold cursor-pointer"
+                        >
+                          <option value={10}>10 / halaman</option>
+                          <option value={20}>20 / halaman</option>
+                          <option value={50}>50 / halaman</option>
+                        </select>
+                      </div>
+                    </div>
+                  );
+                })()}
 
               </div>
 
@@ -1503,8 +1519,8 @@ export default function LmsTugas() {
                           {previewStudent.classRoom}
                         </span>
                         <span className={`px-2 py-0.5 rounded-full text-[10px] font-black ${previewStudent.status === 'Sudah Dinilai'
-                            ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-400/30'
-                            : 'bg-amber-500/20 text-amber-300 border border-amber-400/30'
+                          ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-400/30'
+                          : 'bg-amber-500/20 text-amber-300 border border-amber-400/30'
                           }`}>
                           {previewStudent.status}
                         </span>
@@ -1863,13 +1879,16 @@ export default function LmsTugas() {
                         Kelas <span className="text-rose-500">*</span>
                       </label>
                       <select
-                        value={formTask.classRoom}
-                        onChange={(e) => setFormTask(prev => ({ ...prev, classRoom: e.target.value }))}
+                        value={formTask.classId}
+                        onChange={(e) => setFormTask(prev => ({ ...prev, classId: e.target.value }))}
                         className="w-full p-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold text-slate-800 focus:bg-white focus:border-blue-500"
                       >
-                        <option value="N5 Pagi">N5 Pagi</option>
-                        <option value="N4 A - PAGI">N4 A - PAGI</option>
-                        <option value="Kelas Persiapan Mensetsu & Matching Job">Kelas Persiapan Mensetsu & Matching Job</option>
+                        <option value="">-- Pilih Kelas --</option>
+                        {classesList.map((c) => (
+                          <option key={c.id} value={String(c.id)}>
+                            {c.name} ({c.enrolled_count} siswa)
+                          </option>
+                        ))}
                       </select>
                     </div>
 

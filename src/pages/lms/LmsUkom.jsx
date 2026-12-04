@@ -1,5 +1,6 @@
-import { useState, useEffect, useMemo } from 'react';
+import { useState, useEffect, useMemo, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
+import axios from 'axios';
 import Layout from '../../components/Layout';
 import {
   FileText,
@@ -40,7 +41,7 @@ import { moduleApi } from '../../utils/moduleApi';
 import examAppleImg from '../../assets/exam_apple.jpg';
 import examStudentStudyImg from '../../assets/exam_student_study.jpg';
 import ukomHeroBannerImg from '../../assets/ukom_hero_banner.jpg';
-import { getStoredStudents, isClassMatching } from '../../services/lmsStudentData';
+import { isClassMatching } from '../../services/lmsStudentData';
 
 
 // ── REAL RUNNING CLASSES FROM DATABASE (SYNCHRONIZED WITH LMS_CLASSES) ──
@@ -257,6 +258,19 @@ export default function LmsUkom() {
     correct: 'A'
   });
 
+  const [dbGradebookRows, setDbGradebookRows] = useState([]);
+
+  const fetchDbGradebook = useCallback(async () => {
+    try {
+      const res = await axios.get('/api/lms_academic.php?action=gradebook&course_id=1&class_id=ALL_ENROLLED');
+      if (res.data?.status === 'success' && Array.isArray(res.data.student_grades)) {
+        setDbGradebookRows(res.data.student_grades);
+      }
+    } catch (err) {
+      void err;
+    }
+  }, []);
+
   useEffect(() => {
     let active = true;
     fetch('/api/lms_quiz_api.php?action=question_bank')
@@ -270,8 +284,9 @@ export default function LmsUkom() {
       .catch(err => {
         void err;
       });
+    fetchDbGradebook();
     return () => { active = false; };
-  }, []);
+  }, [fetchDbGradebook]);
 
   // ─────────────────────────────────────────────────────────────────────────────
   // ── CBT EXAM ENGINE STATES ──
@@ -300,50 +315,34 @@ export default function LmsUkom() {
     return INITIAL_EXAM_PACKETS;
   });
 
-  // Mock Students Gradebook per Rombel
-  const mockStudentsGradebook = useMemo(() => [
-    { id: 'STU-001', name: 'Ahmad Fauzi', nik: '3215012903980001', mojiScore: 25, bunpouScore: 22.5, kanjiScore: 25, dokkaiScore: 20, totalScore: 92.5, status: 'LULUS', date: '28 Nov 2026' },
-    { id: 'STU-002', name: 'Budi Santoso', nik: '3215012903980002', mojiScore: 22.5, bunpouScore: 20, kanjiScore: 22.5, dokkaiScore: 20, totalScore: 85.0, status: 'LULUS', date: '28 Nov 2026' },
-    { id: 'STU-003', name: 'Citra Dewi', nik: '3215012903980003', mojiScore: 25, bunpouScore: 25, kanjiScore: 25, dokkaiScore: 22.5, totalScore: 97.5, status: 'LULUS', date: '28 Nov 2026' },
-    { id: 'STU-004', name: 'Dimas Prasetyo', nik: '3215012903980004', mojiScore: 17.5, bunpouScore: 17.5, kanjiScore: 15, dokkaiScore: 15, totalScore: 65.0, status: 'REMEDIAL', date: '28 Nov 2026' },
-    { id: 'STU-005', name: 'Eka Lestari', nik: '3215012903980005', mojiScore: 22.5, bunpouScore: 22.5, kanjiScore: 20, dokkaiScore: 22.5, totalScore: 87.5, status: 'LULUS', date: '28 Nov 2026' },
-    { id: 'STU-006', name: 'Fajar Nugraha', nik: '3215012903980006', mojiScore: 20, bunpouScore: 22.5, kanjiScore: 22.5, dokkaiScore: 20, totalScore: 85.0, status: 'LULUS', date: '28 Nov 2026' },
-    { id: 'STU-007', name: 'Gita Maharani', nik: '3215012903980007', mojiScore: 25, bunpouScore: 22.5, kanjiScore: 22.5, dokkaiScore: 20, totalScore: 90.0, status: 'LULUS', date: '28 Nov 2026' },
-    { id: 'STU-008', name: 'Hadi Kurniawan', nik: '3215012903980008', mojiScore: 15, bunpouScore: 17.5, kanjiScore: 15, dokkaiScore: 17.5, totalScore: 65.0, status: 'REMEDIAL', date: '28 Nov 2026' },
-    { id: 'STU-009', name: 'Indah Permata', nik: '3215012903980009', mojiScore: 22.5, bunpouScore: 25, kanjiScore: 22.5, dokkaiScore: 22.5, totalScore: 92.5, status: 'LULUS', date: '28 Nov 2026' },
-    { id: 'STU-010', name: 'Joko Prabowo', nik: '3215012903980010', mojiScore: 20, bunpouScore: 20, kanjiScore: 20, dokkaiScore: 20, totalScore: 80.0, status: 'LULUS', date: '28 Nov 2026' }
-  ], []);
-
-  // Filter siswa riil terdaftar yang cocok dengan rombel paket UKOM yang dipilih
+  // Filter siswa riil terdaftar kelas dari MySQL Gradebook yang cocok dengan rombel paket UKOM
   const gradebookStudents = useMemo(() => {
     if (!selectedGradebookExam) return [];
-    const allStudents = getStoredStudents();
-    const classStudents = allStudents.filter(s => isClassMatching(s.classRoom, selectedGradebookExam.rombel));
+    const kkm = selectedGradebookExam.kkm || 75;
+    const classStudents = dbGradebookRows.filter((s) =>
+      isClassMatching(s.class_name, selectedGradebookExam.rombel)
+    );
 
-    if (classStudents.length > 0) {
-      return classStudents.map((s, idx) => {
-        const kkm = selectedGradebookExam.kkm || 75;
-        // Simulasi kalkulasi skor deterministik per siswa rombel
-        const isRemedial = idx === classStudents.length - 1 && classStudents.length > 2;
-        const totalScore = isRemedial ? (kkm - 8) : Math.min(100, kkm + 8 + ((idx * 6) % 16));
-        const isPassed = totalScore >= kkm;
+    return classStudents.map((s) => {
+      const ukomVal = s.scores?.ukom;
+      const hasScore = ukomVal !== null && ukomVal !== undefined;
+      const totalScore = hasScore ? Number(ukomVal) : 0;
+      const isPassed = hasScore && totalScore >= kkm;
 
-        return {
-          id: s.id || `STU-${idx + 1}`,
-          name: s.name,
-          nik: s.nik || `321501290398000${idx + 1}`,
-          mojiScore: Math.round(totalScore * 0.28),
-          bunpouScore: Math.round(totalScore * 0.26),
-          kanjiScore: Math.round(totalScore * 0.24),
-          dokkaiScore: Math.round(totalScore * 0.22),
-          totalScore,
-          status: isPassed ? 'LULUS' : 'REMEDIAL'
-        };
-      });
-    }
-
-    return mockStudentsGradebook;
-  }, [selectedGradebookExam, mockStudentsGradebook]);
+      return {
+        id: s.student_id,
+        name: s.student_name,
+        nik: s.nis || s.class_name || '-',
+        mojiScore: hasScore ? Math.round(totalScore * 0.25) : '-',
+        bunpouScore: hasScore ? Math.round(totalScore * 0.25) : '-',
+        kanjiScore: hasScore ? Math.round(totalScore * 0.25) : '-',
+        dokkaiScore: hasScore ? Math.round(totalScore * 0.25) : '-',
+        totalScore: hasScore ? totalScore : '-',
+        hasScore,
+        status: !hasScore ? 'BELUM UJIAN' : isPassed ? 'LULUS' : 'REMEDIAL'
+      };
+    });
+  }, [selectedGradebookExam, dbGradebookRows]);
 
   // ─────────────────────────────────────────────────────────────────────────────
   // ── 40 AUTHENTIC JAPANESE QUESTIONS DATABASE (JLPT N5 STANDARD) ──
@@ -1055,6 +1054,15 @@ export default function LmsUkom() {
       totalSoal: totalExamQuestions
     });
 
+    // Setor skor UKOM langsung ke MySQL Gradebook (lms_gradebook_grades)
+    axios.post('/api/lms_academic.php?action=save_ukom_attempt', {
+      course_id: 1,
+      score: finalScore,
+      feedback: `UKOM: ${activeExam?.title || 'Uji Kompetensi'} (${isPassed ? 'Lulus' : 'Remedial'})`
+    })
+      .then(() => fetchDbGradebook())
+      .catch(err => { void err; });
+
     Swal.fire({
       title: isPassed ? '🎉 Selamat, Anda LULUS!' : '⚠️ Hasil Ujian: Perlu Remedial',
       html: `
@@ -1318,7 +1326,7 @@ export default function LmsUkom() {
     }));
 
     const matchedClass = realClasses.find(c => c.name === newUkomData.rombel);
-    const storedMatchCount = getStoredStudents().filter(s => isClassMatching(s.classRoom, newUkomData.rombel)).length;
+    const storedMatchCount = dbGradebookRows.filter(s => isClassMatching(s.class_name, newUkomData.rombel)).length;
     const realTotalStudents = storedMatchCount || matchedClass?.studentCount || matchedClass?.enrolled_students_count || 0;
 
     if (editingPacketId) {
@@ -2566,8 +2574,8 @@ export default function LmsUkom() {
                   <div>
                     <span className="text-slate-400 block font-semibold">Rata-rata Skor:</span>
                     <span className="text-sm font-extrabold text-blue-600">
-                      {gradebookStudents.length > 0
-                        ? (gradebookStudents.reduce((acc, curr) => acc + curr.totalScore, 0) / gradebookStudents.length).toFixed(1)
+                      {gradebookStudents.filter(s => s.hasScore).length > 0
+                        ? (gradebookStudents.filter(s => s.hasScore).reduce((acc, curr) => acc + Number(curr.totalScore), 0) / gradebookStudents.filter(s => s.hasScore).length).toFixed(1)
                         : '0.0'} / 100
                     </span>
                   </div>
@@ -2603,8 +2611,10 @@ export default function LmsUkom() {
                           <td className="p-3 font-black text-sm text-slate-900">{st.totalScore}</td>
                           <td className="p-3">
                             <span className={`px-2.5 py-1 rounded-full text-[11px] font-bold ${st.status === 'LULUS'
-                              ? 'bg-emerald-100 text-emerald-800 border border-emerald-200'
-                              : 'bg-rose-100 text-rose-800 border border-rose-200'
+                                ? 'bg-emerald-100 text-emerald-800 border border-emerald-200'
+                                : st.status === 'REMEDIAL'
+                                  ? 'bg-rose-100 text-rose-800 border border-rose-200'
+                                  : 'bg-slate-100 text-slate-600 border border-slate-200'
                               }`}>
                               {st.status}
                             </span>
@@ -2804,8 +2814,8 @@ export default function LmsUkom() {
                           type="button"
                           onClick={() => setQuestionSourceMode('manual')}
                           className={`px-3 py-1.5 rounded-lg text-[11px] font-bold transition cursor-pointer ${questionSourceMode === 'manual'
-                              ? 'bg-blue-600 text-white shadow-xs'
-                              : 'text-slate-600 hover:bg-slate-100'
+                            ? 'bg-blue-600 text-white shadow-xs'
+                            : 'text-slate-600 hover:bg-slate-100'
                             }`}
                         >
                           Pilih Soal Manual ({selectedQuestionUids.length})
@@ -2814,8 +2824,8 @@ export default function LmsUkom() {
                           type="button"
                           onClick={() => setQuestionSourceMode('auto')}
                           className={`px-3 py-1.5 rounded-lg text-[11px] font-bold transition cursor-pointer ${questionSourceMode === 'auto'
-                              ? 'bg-blue-600 text-white shadow-xs'
-                              : 'text-slate-600 hover:bg-slate-100'
+                            ? 'bg-blue-600 text-white shadow-xs'
+                            : 'text-slate-600 hover:bg-slate-100'
                             }`}
                         >
                           Ambil Otomatis ({newUkomData.totalSoal})
@@ -2953,8 +2963,8 @@ export default function LmsUkom() {
                                     type="button"
                                     onClick={() => setCustomQDraft({ ...customQDraft, correct: k })}
                                     className={`w-7 h-7 rounded-lg font-bold cursor-pointer ${customQDraft.correct === k
-                                        ? 'bg-emerald-600 text-white'
-                                        : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                                      ? 'bg-emerald-600 text-white'
+                                      : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
                                       }`}
                                   >
                                     {k}

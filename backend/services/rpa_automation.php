@@ -42,6 +42,11 @@ if (!function_exists('rpa_base_api_url')) {
         if (defined('CREATIVA_PUBLIC_API_URL') && CREATIVA_PUBLIC_API_URL !== '') {
             return rtrim((string)CREATIVA_PUBLIC_API_URL, '/');
         }
+        $host = strtolower(trim((string)($_SERVER['HTTP_HOST'] ?? '')));
+        if ($host !== '' && (str_starts_with($host, 'localhost') || str_starts_with($host, '127.0.0.1'))) {
+            $scheme = (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off') ? 'https' : 'http';
+            return "{$scheme}://{$host}/One-creativa/backend/api";
+        }
         return 'https://one.creativabridging.com/api';
     }
 }
@@ -535,8 +540,145 @@ if (!function_exists('rpa_ensure_payment_external_ref_column')) {
     }
 }
 
+if (!function_exists('rpa_get_or_create_invoice_pdf')) {
+    function rpa_get_or_create_invoice_pdf(string $invoiceId, string $publicToken = '', string $invoiceUrl = '', bool $forceRegenerate = false): ?array {
+        $safeId = preg_replace('/[^a-zA-Z0-9_-]/', '', $invoiceId);
+        if ($safeId === '') {
+            return null;
+        }
+
+        if ($publicToken === '' && $invoiceUrl !== '') {
+            $qStr = (string)parse_url($invoiceUrl, PHP_URL_QUERY);
+            if ($qStr !== '') {
+                parse_str($qStr, $qParams);
+                if (!empty($qParams['token'])) {
+                    $publicToken = trim((string)$qParams['token']);
+                }
+            }
+        }
+
+        $pdfDir = __DIR__ . '/../uploads/invoice';
+        if (!is_dir($pdfDir)) {
+            @mkdir($pdfDir, 0775, true);
+        }
+        $pdfPath = $pdfDir . '/INVOICE-' . $safeId . '.pdf';
+
+        if (!$forceRegenerate && is_file($pdfPath) && filesize($pdfPath) > 1024) {
+            $cached = @file_get_contents($pdfPath);
+            if (is_string($cached) && str_starts_with($cached, '%PDF')) {
+                return ['filename' => "INVOICE-{$safeId}.pdf", 'path' => $pdfPath, 'bytes' => $cached];
+            }
+        }
+
+        // Bangun URL render lokal agar cepat dan akurat (termasuk saat dijalankan di localhost/CLI)
+        $renderUrl = '';
+        if ($publicToken !== '') {
+            $localApiFile = __DIR__ . '/../api/invoice_document.php';
+            if (is_file($localApiFile)) {
+                $host = strtolower(trim((string)($_SERVER['HTTP_HOST'] ?? 'localhost')));
+                if ($host === '' || str_starts_with($host, 'localhost') || str_starts_with($host, '127.0.0.1') || PHP_SAPI === 'cli') {
+                    $renderUrl = 'http://localhost/One-creativa/backend/api/invoice_document.php?id=' . rawurlencode($safeId) . '&token=' . rawurlencode($publicToken);
+                }
+            }
+            if ($renderUrl === '') {
+                $renderUrl = rpa_base_api_url() . '/invoice_document.php?id=' . rawurlencode($safeId) . '&token=' . rawurlencode($publicToken);
+            }
+        } elseif ($invoiceUrl !== '') {
+            $renderUrl = preg_replace('/([&?])(print|download)=[^&]*(&|$)/', '$1', $invoiceUrl);
+            $renderUrl = rtrim((string)$renderUrl, '?&');
+        }
+
+        if ($renderUrl === '') {
+            return null;
+        }
+
+        $pdfBytes = null;
+
+        // 1. Coba Playwright PDF Worker jika aktif (port 3100 atau env PLAYWRIGHT_WORKER_URL)
+        $workerBase = trim((string)(getenv('PLAYWRIGHT_WORKER_URL') ?: (defined('PLAYWRIGHT_WORKER_URL') ? PLAYWRIGHT_WORKER_URL : 'http://127.0.0.1:3100')));
+        if ($workerBase !== '' && function_exists('curl_init')) {
+            $workerUrl = rtrim($workerBase, '/') . '/render-invoice-pdf?format=binary';
+            $wCh = curl_init($workerUrl);
+            curl_setopt_array($wCh, [
+                CURLOPT_POST => true,
+                CURLOPT_RETURNTRANSFER => true,
+                CURLOPT_CONNECTTIMEOUT => 1,
+                CURLOPT_TIMEOUT => 15,
+                CURLOPT_HTTPHEADER => [
+                    'Content-Type: application/json',
+                    'X-Worker-Secret: ' . rpa_get_secret(),
+                ],
+                CURLOPT_POSTFIELDS => json_encode([
+                    'invoice_id' => $safeId,
+                    'invoice_url' => $renderUrl,
+                ]),
+            ]);
+            $wResp = curl_exec($wCh);
+            $wCode = (int)curl_getinfo($wCh, CURLINFO_HTTP_CODE);
+            curl_close($wCh);
+            if ($wCode === 200 && is_string($wResp) && strlen($wResp) > 1024 && str_starts_with($wResp, '%PDF')) {
+                $pdfBytes = $wResp;
+            }
+        }
+
+        // 2. Fallback: Headless Chrome / Microsoft Edge CLI (Windows / Linux)
+        if ($pdfBytes === null && function_exists('proc_open')) {
+            $candidates = [
+                'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
+                'C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe',
+                'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe',
+                'C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe',
+                '/usr/bin/google-chrome',
+                '/usr/bin/chromium',
+                '/usr/bin/chromium-browser',
+            ];
+            $browserBin = null;
+            foreach ($candidates as $cand) {
+                if (is_file($cand)) {
+                    $browserBin = $cand;
+                    break;
+                }
+            }
+
+            if ($browserBin !== null) {
+                $tmpPdf = sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'inv_' . $safeId . '_' . bin2hex(random_bytes(4)) . '.pdf';
+                $cmd = escapeshellarg($browserBin)
+                    . ' --headless=new --disable-gpu --no-sandbox --no-pdf-header-footer'
+                    . ' --print-to-pdf=' . escapeshellarg($tmpPdf)
+                    . ' ' . escapeshellarg($renderUrl);
+                $descriptors = [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']];
+                $proc = @proc_open($cmd, $descriptors, $pipes);
+                if (is_resource($proc)) {
+                    @fclose($pipes[0]);
+                    @stream_get_contents($pipes[1]);
+                    @fclose($pipes[1]);
+                    @stream_get_contents($pipes[2]);
+                    @fclose($pipes[2]);
+                    @proc_close($proc);
+                }
+                if (is_file($tmpPdf) && filesize($tmpPdf) > 1024) {
+                    $rawPdf = @file_get_contents($tmpPdf);
+                    if (is_string($rawPdf) && str_starts_with($rawPdf, '%PDF')) {
+                        $pdfBytes = $rawPdf;
+                    }
+                }
+                if (is_file($tmpPdf)) {
+                    @unlink($tmpPdf);
+                }
+            }
+        }
+
+        if ($pdfBytes !== null) {
+            @file_put_contents($pdfPath, $pdfBytes);
+            return ['filename' => "INVOICE-{$safeId}.pdf", 'path' => $pdfPath, 'bytes' => $pdfBytes];
+        }
+
+        return null;
+    }
+}
+
 if (!function_exists('rpa_send_smtp_email')) {
-    function rpa_send_smtp_email(string $toEmail, string $toName, string $subject, string $htmlBody): bool {
+    function rpa_send_smtp_email(string $toEmail, string $toName, string $subject, string $htmlBody, array $attachments = []): bool {
         if (empty($toEmail) || !filter_var($toEmail, FILTER_VALIDATE_EMAIL)) {
             return false;
         }
@@ -586,6 +728,18 @@ if (!function_exists('rpa_send_smtp_email')) {
                 $mail->isHTML(true);
                 $mail->Body = $htmlBody;
                 $mail->AltBody = strip_tags(str_replace(['<br>', '<p>', '</p>'], ["\n", "\n", "\n\n"], $htmlBody));
+
+                foreach ($attachments as $att) {
+                    if (!is_array($att)) continue;
+                    $attName = (string)($att['filename'] ?? 'document.pdf');
+                    $attMime = (string)($att['mime'] ?? 'application/pdf');
+                    if (!empty($att['bytes'])) {
+                        $mail->addStringAttachment((string)$att['bytes'], $attName, 'base64', $attMime);
+                    } elseif (!empty($att['path']) && is_file((string)$att['path'])) {
+                        $mail->addAttachment((string)$att['path'], $attName, 'base64', $attMime);
+                    }
+                }
+
                 $mail->send();
                 return true;
             } catch (Throwable $e) {
@@ -828,7 +982,8 @@ if (!function_exists('rpa_send_invoice_notifications')) {
         array $installments,
         string $dueDate,
         string $statusUrl,
-        string $invoiceUrl
+        string $invoiceUrl,
+        bool $sendWa = true
     ): array {
         $waPhone = rpa_format_wa_phone($phone);
         $dueDateTime = date('d F Y, H:i', strtotime($dueDate)) . ' WIB';
@@ -875,7 +1030,7 @@ if (!function_exists('rpa_send_invoice_notifications')) {
             . "• Email: *{$email}*\n"
             . "• Password Login: Nomor WhatsApp Anda (*{$phone}*) atau *Creativa2026!*\n\n"
             . "📄 *Unduh Lembar Invoice Resmi (PDF):*\n"
-            . "{$invoiceUrl}&print=1\n\n"
+            . "{$invoiceUrl}&download=pdf\n\n"
             . "📌 *Langkah Pembayaran & Konfirmasi:*\n"
             . "1. Lakukan transfer ke rekening BCA resmi di atas.\n"
             . "2. Masuk ke link Student Dashboard di atas lalu buka tab 'Pembayaran'.\n"
@@ -891,13 +1046,20 @@ if (!function_exists('rpa_send_invoice_notifications')) {
             $jt = !empty($inst['jatuhTempo']) ? date('d/m/Y', strtotime($inst['jatuhTempo'])) : '-';
             $bg = $idx === 0 ? "#eff6ff" : ($idx % 2 === 0 ? "#ffffff" : "#f8fafc");
             $highlight = $idx === 0 ? " <span style='background:#fee2e2;color:#991b1b;padding:2px 6px;border-radius:4px;font-size:11px;font-weight:bold;'>2x24 Jam</span>" : "";
-            $labelInst = $isCicilan ? ($inst['deskripsi'] ?? 'Cicilan') : 'Full Payment';
+            $labelInst = $isCicilan ? ($inst['deskripsi'] ?? 'Cicilan') : ($inst['deskripsi'] ?? 'Full Payment');
             $instRows .= "<tr style='background:{$bg};border-bottom:1px solid #e2e8f0;'>"
                 . "<td style='padding:10px 14px;font-weight:600;color:#1e293b;'>" . htmlspecialchars($labelInst) . "{$highlight}</td>"
                 . "<td style='padding:10px 14px;color:#475569;'>" . htmlspecialchars($jt) . "</td>"
                 . "<td style='padding:10px 14px;text-align:right;font-weight:bold;color:#1e293b;'>Rp {$nom}</td>"
                 . "</tr>";
         }
+
+        // Generate PDF Invoice resmi (invoice_document.php) untuk dilampirkan langsung ke email
+        $invoicePdf = rpa_get_or_create_invoice_pdf($invoiceId, '', $invoiceUrl, true);
+        $emailAttachments = $invoicePdf ? [$invoicePdf] : [];
+        $pdfAttachmentNotice = $invoicePdf
+            ? "<div style='background:#f8fafc;border:1px dashed #94a3b8;border-radius:8px;padding:12px 16px;margin:16px 0;font-size:12px;color:#334155;'>📎 <strong>Lampiran Invoice PDF Resmi:</strong> File <strong>" . htmlspecialchars($invoicePdf['filename']) . "</strong> telah dilampirkan langsung pada email ini.</div>"
+            : "";
 
         $emailSubject = "[LPK Creativa] Invoice Tagihan Pendaftaran {$program} - {$invoiceId}";
         $emailHtml = "<!DOCTYPE html><html><head><meta charset='UTF-8'></head><body style='font-family:-apple-system,BlinkMacSystemFont,\"Segoe UI\",Roboto,sans-serif;background:#f1f5f9;margin:0;padding:24px;color:#1e293b;'>"
@@ -931,15 +1093,15 @@ if (!function_exists('rpa_send_invoice_notifications')) {
             . "<p style='margin:4px 0;font-size:13px;color:#14532d;'><strong>Kata Sandi:</strong> Nomor WhatsApp (" . htmlspecialchars($phone) . ") atau <strong>Creativa2026!</strong></p>"
             . "<p style='margin:6px 0 0;font-size:11px;color:#16a34a;'><em>Gunakan akun ini untuk masuk ke portal siswa, mengecek rincian termin, dan mengunggah bukti transfer Anda.</em></p>"
             . "</div>"
+            . "{$pdfAttachmentNotice}"
             . "<div style='text-align:center;margin:24px 0 12px;'>"
-            . "<a href='" . htmlspecialchars($invoiceUrl) . "&print=1' target='_blank' style='background:#2563eb;color:#ffffff;padding:12px 24px;text-decoration:none;border-radius:8px;font-weight:bold;font-size:13px;display:inline-block;margin:6px 6px;box-shadow:0 2px 6px rgba(37,99,235,0.3);'>📄 Unduh Lembar Invoice PDF</a>"
             . "<a href='https://creativabridging.com/login' target='_blank' style='background:#0f172a;color:#ffffff;padding:12px 24px;text-decoration:none;border-radius:8px;font-weight:bold;font-size:13px;display:inline-block;margin:6px 6px;'>🌐 Masuk ke Portal Siswa (Login)</a>"
             . "</div>"
             . "<p style='font-size:12px;color:#94a3b8;text-align:center;margin-top:20px;'>Email ini dikirim secara otomatis oleh Sistem RPA One-Creativa.</p>"
             . "</div></div></body></html>";
 
-        // Kirim Email via SMTP Hostinger (PHPMailer)
-        $emailSent = rpa_send_smtp_email($email, $name, $emailSubject, $emailHtml);
+        // Kirim Email via SMTP Hostinger (PHPMailer) beserta lampiran PDF resmi
+        $emailSent = rpa_send_smtp_email($email, $name, $emailSubject, $emailHtml, $emailAttachments);
 
         // Kirim WA via Wablas atau Fonnte jika token tersedia
         $storedPhase1Cfg = function_exists('rpa_load_stored_settings') ? rpa_load_stored_settings() : [];
@@ -948,7 +1110,7 @@ if (!function_exists('rpa_send_invoice_notifications')) {
         $envFonnteToken = trim((string)($storedPhase1Cfg['fonnte_token'] ?? (getenv('FONNTE_TOKEN') ?: (defined('FONNTE_TOKEN') ? FONNTE_TOKEN : ''))));
 
         $waSent = false;
-        if (!empty($envWablasToken) && !empty($waPhone)) {
+        if ($sendWa && !empty($envWablasToken) && !empty($waPhone)) {
             $ch = curl_init("https://{$envWablasDomain}/api/send-message");
             curl_setopt_array($ch, [
                 CURLOPT_POST => true,
@@ -964,7 +1126,7 @@ if (!function_exists('rpa_send_invoice_notifications')) {
             $wcode = (int)curl_getinfo($ch, CURLINFO_HTTP_CODE);
             curl_close($ch);
             $waSent = ($wcode >= 200 && $wcode < 300);
-        } elseif (!empty($envFonnteToken) && !empty($waPhone)) {
+        } elseif ($sendWa && !empty($envFonnteToken) && !empty($waPhone)) {
             $ch = curl_init("https://api.fonnte.com/send");
             curl_setopt_array($ch, [
                 CURLOPT_POST => true,
@@ -985,7 +1147,7 @@ if (!function_exists('rpa_send_invoice_notifications')) {
         }
 
         // Kirim WA via Creativa Local WhatsApp Bot (port 3500) jika aktif & terhubung
-        if (!$waSent && !empty($waPhone)) {
+        if ($sendWa && !$waSent && !empty($waPhone)) {
             $ch = curl_init("http://127.0.0.1:3500/send-message");
             curl_setopt_array($ch, [
                 CURLOPT_POST => true,

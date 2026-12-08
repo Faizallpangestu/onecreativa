@@ -140,10 +140,10 @@ if (!function_exists('lms_classify_web_participant')) {
         $feeAmount = (float)($p['fee_amount'] ?? $details['fee_amount'] ?? 0);
         $feeProofUrl = trim((string)($p['fee_proof_url'] ?? $details['fee_proof_url'] ?? ''));
 
-        if ($metode === '') {
-            if ($isDanaTalang) {
-                $metode = 'Dana Talang';
-            } elseif (stripos($normalizedProgram, 'cicil') !== false) {
+        if ($isDanaTalang) {
+            $metode = 'Full Payment';
+        } elseif ($metode === '') {
+            if (stripos($normalizedProgram, 'cicil') !== false) {
                 $metode = 'Cicilan';
             } else {
                 $metode = 'Full Payment';
@@ -152,7 +152,6 @@ if (!function_exists('lms_classify_web_participant')) {
         $metodeLower = strtolower($metode);
 
         $hasPaidRemote = (
-            $isDanaTalang ||
             $feeAmount > 0 ||
             $feeProofUrl !== '' ||
             str_contains($feeStatus, 'lunas') ||
@@ -166,10 +165,10 @@ if (!function_exists('lms_classify_web_participant')) {
             strtolower($rawStatus) === 'pembayaran'
         );
 
-        $isCicilan = (stripos($metode, 'cicil') !== false || stripos($metode, 'dp') !== false);
+        $isCicilan = $isDanaTalang ? false : (stripos($metode, 'cicil') !== false || stripos($metode, 'dp') !== false);
         $totalBiaya = (float)($p['total_biaya'] ?? $details['total_biaya'] ?? 0);
         if ($totalBiaya <= 0) {
-            $totalBiaya = $isCicilan ? 15000000.00 : 12000000.00;
+            $totalBiaya = $isDanaTalang ? 5000000.00 : ($isCicilan ? 15000000.00 : 12000000.00);
         }
 
         $kota = trim((string)($p['kotaDomisili'] ?? $p['kota'] ?? $details['kotaDomisili'] ?? 'Cianjur'));

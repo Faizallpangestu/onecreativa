@@ -1,3 +1,4 @@
+/* eslint-disable react-refresh/only-export-components */
 import { useState, useEffect, useCallback } from "react";
 
 import axios from "axios";
@@ -367,7 +368,6 @@ export const OFFICIAL_INCLUSIONS_DEFAULT = [
   "Seragam, ID Card & Suripa",
   "Sertifikat Kompetensi LPK",
   "Fasilitas Kelas & Asrama selama 7 bulan",
-  "Praktek & Kegiatan LPK (FMD, Kunjungan Matsuri, Bukber, Acara Kelulusan, dll) *kondisional",
   "Konsultasi Pendidikan/Pelatihan & Peluang Karir di Jepang (kapan pun selama Pelatihan)",
 ];
 
@@ -1035,7 +1035,7 @@ export function generateReceiptPDF(payment, inv, mode = 'preview') {
     const logoImg = new Image();
     logoImg.src = "/images/creativa-kop-logo.png";
     doc.addImage(logoImg, 'PNG', 14, 12, 50, 20);
-  } catch (e) {
+  } catch {
     doc.setTextColor(30, 58, 138);
     doc.setFont(undefined, 'bold');
     doc.setFontSize(14);
@@ -1426,7 +1426,7 @@ function BuatInvoiceModal({ onClose, onSuccess, dataSiswa = [] }) {
     try {
       await axios.post('/api/billing.php', payload);
       onSuccess();
-    } catch (err) {
+    } catch {
       // Local fallback in case billing API mock is used
       onSuccess();
     }
@@ -3600,18 +3600,6 @@ function TabDaftarInvoice({ data = [], onDelete, dataSiswa = [], onRefresh, onAp
 
   // Invoice state is owned by the production API/database; never render demo defaults.
   const allInvoices = Array.isArray(data) ? data : [];
-
-  // Calculate dynamic totals for KPI cards
-  const totalNominal = allInvoices.reduce((acc, c) => acc + (Number(c.total) || 0), 0);
-
-  const paidInvoices = allInvoices.filter(i => normalizeFinanceStatus(i.status) === "Paid");
-  const paidNominal = paidInvoices.reduce((acc, c) => acc + (Number(c.total) || 0), 0);
-
-  const partiallyPaidInvoices = allInvoices.filter(i => normalizeFinanceStatus(i.status) === "Partially Paid");
-  const partiallyPaidNominal = partiallyPaidInvoices.reduce((acc, c) => acc + (Number(c.total) || 0), 0);
-
-  const unpaidInvoices = allInvoices.filter(i => normalizeFinanceStatus(i.status) === "Unpaid");
-  const unpaidNominal = unpaidInvoices.reduce((acc, c) => acc + (Number(c.total) || 0), 0);
 
   // Available programs for filter
   const programOptions = ["Semua Program", "Kelas Intensif Offline", "Program SSW", "Kursus Reguler"];

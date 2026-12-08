@@ -3,7 +3,7 @@ require_once __DIR__.'/../config/session.php';
 require_once __DIR__.'/accounting_core.php';
 require_once __DIR__.'/employee_employment.php';
 function ed_hr(array $a):bool{return in_array($a['role'],['super_admin','admin','hr','hrd','hr_admin','manager'],true);}
-function ed_accounts(array $a,string $s):bool{return in_array($a['role'],['super_admin','admin'],true)||($s==='lms'&&$a['role']==='lpk');}
+function ed_accounts(array $a,string $s):bool{return in_array($a['role'],['super_admin','admin'],true)||($s==='lms'&&in_array($a['role'],['lpk','admin_lms','lms_admin','akademik','admin_akademik'],true));}
 function ed_respond(int $code,array $payload):never{http_response_code($code);$payload['request_id']=$GLOBALS['employee_request_id']??null;echo json_encode($payload,JSON_THROW_ON_ERROR);exit;}
 function ed_start(mysqli $db):array{
  $GLOBALS['employee_request_id']=bin2hex(random_bytes(8));header('X-Request-ID: '.$GLOBALS['employee_request_id']);header('Cache-Control: no-store, private');mysqli_report(MYSQLI_REPORT_ERROR|MYSQLI_REPORT_STRICT);
@@ -11,7 +11,7 @@ function ed_start(mysqli $db):array{
  $a=session_actor($db);if(!$a)ac_fail('Silakan login kembali.',401);if(!in_array($_SERVER['REQUEST_METHOD'],['GET','HEAD','OPTIONS'],true)&&(!($_SESSION['csrf_token']??'')||!hash_equals($_SESSION['csrf_token'],$_SERVER['HTTP_X_CSRF_TOKEN']??'')))ac_fail('Token sesi tidak valid. Muat ulang halaman.',403);session_write_close();return $a;
 }
 function ed_scope(array $a,string $s):void{if(!in_array($s,['','all','system','lms'],true))ac_fail('Scope employee tidak valid.');if(in_array($s,['system','lms'],true)){if(!ed_accounts($a,$s))ac_fail('Akses pengelolaan akun tidak diizinkan.',403);}elseif(!ed_hr($a))ac_fail('Akses data karyawan terbatas untuk HRD dan administrator.',403);}
-function ed_role_scope(string $r,string $s):bool{if($s==='lms')return in_array($r,['sensei','sensei_intensif','peserta_intensif'],true);if($s==='system')return in_array($r,['admin','super_admin','hr','hrd','hr_admin','manager','ga','finance','finance_admin','lpk','director','direktur'],true);return !str_starts_with($r,'peserta_');}
+function ed_role_scope(string $r,string $s):bool{if($s==='lms')return in_array($r,['sensei','sensei_intensif','peserta_intensif','siswa'],true);if($s==='system')return in_array($r,['admin','super_admin','admin_lms','lms_admin','hr','hrd','hr_admin','manager','ga','finance','finance_admin','lpk','mitra_telu','director','direktur'],true);return !str_starts_with($r,'peserta_');}
 function ed_deletion_ready(mysqli $db):bool{return (bool)ac_one($db,"SHOW COLUMNS FROM users LIKE 'deleted_at'");}
 function ed_personal_scope(mysqli $db,array $a):void{
  if(ed_hr($a))return;
@@ -44,10 +44,14 @@ function ed_lms_has_history(mysqli $db,int $uid,?int $eid,array $students):bool{
  // Legacy tables have no foreign keys, and use both account and student IDs.
  $legacy=ac_rows($db,"SELECT TABLE_NAME,COLUMN_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND COLUMN_NAME IN ('user_id','employee_id','student_id','siswa_id','sensei_id','actor_id','created_by','reviewed_by','approved_by','verified_by','updated_by','requested_by','uploaded_by') AND DATA_TYPE IN ('int','bigint','smallint','mediumint','tinyint')");
  foreach($legacy as $ref){
-  if(in_array($ref['TABLE_NAME'],['employees','peserta_intensif','auth_tokens'],true))continue;
+  if(in_array($ref['TABLE_NAME'],['employees','peserta_intensif','auth_tokens','login_audit_log'],true))continue;
   $values=match($ref['COLUMN_NAME']){'employee_id'=>$eid?[$eid]:[],'student_id'=>array_column($students,'id'),'siswa_id'=>$ref['TABLE_NAME']==='lms_grades'?array_column($students,'id'):[$uid],default=>[$uid]};
   $table=str_replace('`','``',$ref['TABLE_NAME']);$column=str_replace('`','``',$ref['COLUMN_NAME']);
-  foreach($values as $value)if(ac_one($db,"SELECT 1 FROM `$table` WHERE `$column`=? LIMIT 1",[(int)$value]))return true;
+  foreach($values as $value){
+   if($ref['TABLE_NAME']==='accounting_audit_logs'&&$ref['COLUMN_NAME']==='actor_id'){
+    if(ac_one($db,"SELECT 1 FROM `accounting_audit_logs` WHERE `actor_id`=? AND entity_type<>'auth' LIMIT 1",[(int)$value]))return true;
+   }elseif(ac_one($db,"SELECT 1 FROM `$table` WHERE `$column`=? LIMIT 1",[(int)$value]))return true;
+  }
  }
  return false;
 }

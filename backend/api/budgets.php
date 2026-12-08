@@ -9,44 +9,48 @@ $requestId=bin2hex(random_bytes(8));header('X-Request-ID: '.$requestId);
 try {
     $actor = session_actor($conn);
     if (!$actor) budget_fail('Sesi login perlu diperbarui. Silakan masuk kembali untuk mengakses RAB.', 401);
-    budget_require_access($actor,$conn);
+    budget_require_access($actor, $conn);
+    budget_ensure_ready($conn);
     if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $csrf = $_SERVER['HTTP_X_CSRF_TOKEN'] ?? '';
         if (!$csrf || !hash_equals($_SESSION['csrf_token'] ?? '', $csrf)) budget_fail('Sesi tidak valid. Muat ulang halaman.', 403);
         // Release the session lock; database row locks protect concurrent approvals.
         session_write_close();
         $multipart = stripos($_SERVER['CONTENT_TYPE'] ?? '', 'multipart/form-data') === 0;
-        if ($multipart && !isset($_POST['payload'])) budget_fail('Unggahan terlalu besar atau tidak valid. Gambar maksimal 2 MB.', 413);
+        if ($multipart && !isset($_POST['payload'])) budget_fail('Unggahan terlalu besar atau tidak valid. Maksimal ukuran file terlampaui.', 413);
         $data = json_decode($multipart ? $_POST['payload'] : file_get_contents('php://input'), true, 512, JSON_THROW_ON_ERROR);
         if (!is_array($data)) budget_fail('Data pengajuan tidak valid.');
-        $request = budget_mutate($conn, $actor, $data, $_FILES['attachment'] ?? null);
-        echo json_encode(['status' => 'success', 'data' => $request]);
+        if (($data['action'] ?? '') === 'realize_direct') {
+            $result = budget_realize_direct($conn, $actor, $data, $_FILES['proof'] ?? $_FILES['attachment'] ?? null);
+            echo json_encode(['status' => 'success', 'data' => $result], JSON_UNESCAPED_UNICODE);
+        } else {
+            $request = budget_mutate($conn, $actor, $data, $_FILES['attachment'] ?? null);
+            echo json_encode(['status' => 'success', 'data' => $request], JSON_UNESCAPED_UNICODE);
+        }
     } elseif ($_SERVER['REQUEST_METHOD'] === 'GET') {
-        $permissions = budget_permissions($actor,$conn);
+        $permissions = budget_permissions($actor, $conn);
+        if (empty($_SESSION['csrf_token'])) {
+            $_SESSION['csrf_token'] = bin2hex(random_bytes(32));
+        }
         $csrf = $_SESSION['csrf_token'];
         session_write_close();
         if (isset($_GET['image'])) {
             budget_serve_attachment($conn, (int)($_GET['id'] ?? 0), (string)$_GET['image']);
             exit;
         }
+        $departments = ac_table($conn, 'departments') ? ac_rows($conn, 'SELECT id, name FROM departments ORDER BY name') : [];
         if (isset($_GET['id'])) {
             $data = budget_read($conn, (int)$_GET['id']);
         } else {
-            $where = []; $types = ''; $params = [];
-            if (!empty($_GET['month'])) {
-                $month = $_GET['month'];
-                if (!preg_match('/^\d{4}-(0[1-9]|1[0-2])$/D', $month)) budget_fail('Filter bulan tidak valid.');
-                if (($_GET['month_by'] ?? '') === 'submitted') {
-                    $where[] = 'b.submitted_at>=? AND b.submitted_at<DATE_ADD(?, INTERVAL 1 MONTH)';
-                    $params = [$month . '-01', $month . '-01']; $types = 'ss';
-                } else { $where[] = 'b.period=?'; $params[] = $month . '-01'; $types .= 's'; }
-            }
-            $sql = "SELECT b.*, f.id AS finance_record_id FROM budget_requests b LEFT JOIN finance_records f ON f.budget_request_id=b.id";
-            if ($where) $sql .= ' WHERE ' . implode(' AND ', $where);
-            $sql .= ' ORDER BY b.period DESC, b.created_at DESC, b.id DESC';
-            $data = budget_query($conn, $sql, $types, $params)->get_result()->fetch_all(MYSQLI_ASSOC);
+            $data = budget_list($conn, $_GET);
         }
-        echo json_encode(['status' => 'success', 'data' => $data, 'permissions' => $permissions, 'csrf_token' => $csrf]);
+        echo json_encode([
+            'status' => 'success',
+            'data' => $data,
+            'departments' => $departments,
+            'permissions' => $permissions,
+            'csrf_token' => $csrf,
+        ], JSON_UNESCAPED_UNICODE);
     } else budget_fail('Method not allowed', 405);
 } catch (BudgetWorkflowException|AccountingException $error) {
     http_response_code($error->getCode());

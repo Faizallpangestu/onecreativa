@@ -33,7 +33,16 @@ export default function AnggaranBiaya() {
 
   const [month, setMonth] = useState("");
   const [monthBy, setMonthBy] = useState("period");
-  const { requests, permissions, csrfToken, isLoading, error, needsLogin, updatedAt, refresh } = useBudgetRequests(month, monthBy);
+  const {
+    requests,
+    permissions,
+    csrfToken,
+    isLoading,
+    error,
+    needsLogin,
+    updatedAt,
+    refresh
+  } = useBudgetRequests(month, monthBy);
   const [search, setSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState("");
   const [page, setPage] = useState(1);
@@ -51,7 +60,7 @@ export default function AnggaranBiaya() {
     let active = true;
     getBudgetDetail(requestedId)
       .then(request => { if (active) setDetail(request); })
-      .catch(err => { if (active) setActionError(err.response?.data?.message || "Rincian RAB gagal dimuat."); });
+      .catch(err => { if (active) setActionError(err.response?.data?.message || err.message || "Rincian RAB gagal dimuat."); });
     return () => { active = false; };
   }, [requestedId]);
 
@@ -61,6 +70,7 @@ export default function AnggaranBiaya() {
       const matchStatus = !statusFilter || request.status === statusFilter;
       const matchSearch = [
         request.title || "",
+        request.requester_name || "",
         request.created_by_name || "",
         request.department_name || "",
         budgetReference(request.id)
@@ -74,7 +84,7 @@ export default function AnggaranBiaya() {
   const rows = filtered.slice((currentPage - 1) * 10, currentPage * 10);
 
   const sum = (status) => requests
-    .filter(request => !status || (status === "approved" ? ["approved", "partially_realized", "fully_realized", "closed"].includes(request.status) : request.status === status))
+    .filter(request => !status || (status === "submitted" ? ["submitted", "under_review"].includes(request.status) : status === "approved" ? ["approved", "partially_realized", "fully_realized", "closed"].includes(request.status) : request.status === status))
     .reduce((total, request) => total + Number(status === "approved" ? (request.approved_amount ?? request.total_amount) : request.total_amount), 0);
 
   const monthlyHistory = useMemo(() => {
@@ -93,12 +103,22 @@ export default function AnggaranBiaya() {
     }, {})).sort((a, b) => b.period.localeCompare(a.period));
   }, [requests]);
 
-  const showDetail = async (request) => {
+  const showDetail = async (request, immediateDecision = null) => {
     if (busy) return;
     setBusy(true); setActionError(""); setNotice("");
-    try { setDetail(await getBudgetDetail(request.id)); }
-    catch (err) { setActionError(err.response?.data?.message || "Rincian RAB gagal dimuat."); }
-    finally { setBusy(false); }
+    try {
+      const fullDetail = await getBudgetDetail(request.id);
+      setDetail(fullDetail);
+      if (immediateDecision) {
+        setApprovedItems(Object.fromEntries((fullDetail.items || []).map(i => [i.id, i.total_amount])));
+        setDecision(immediateDecision);
+        setReviewNote("");
+      }
+    } catch (err) {
+      setActionError(err.response?.data?.message || err.message || "Rincian RAB gagal dimuat.");
+    } finally {
+      setBusy(false);
+    }
   };
 
   const save = async (values) => {
@@ -106,30 +126,50 @@ export default function AnggaranBiaya() {
     setBusy(true); setActionError(""); setNotice("");
     try {
       const isEdit = Boolean(values.id);
-      const targetAction = isEdit ? "save" : (values.submit ? "submit" : "create");
+      const targetAction = isEdit ? "update" : "create";
       const saved = await mutateBudget({ ...values, action: targetAction }, csrfToken);
       setForm(null);
-      setDetail(saved);
-      void refresh();
+      setDetail(null);
+      await refresh();
       Swal.fire({
         icon: "success",
-        title: isEdit ? "✓ Perubahan Tersimpan!" : "✓ Anggaran Berhasil Dibuat!",
-        text: isEdit ? `Perubahan pada anggaran "${saved.title}" telah diperbarui.` : `Anggaran "${saved.title}" telah tersimpan di sistem.`,
-        timer: 2000,
+        title: saved.status === "approved"
+          ? "✓ RAB Tersimpan & Disetujui!"
+          : saved.status === "submitted"
+          ? "✓ RAB Tersimpan & Diajukan!"
+          : isEdit
+          ? "✓ Perubahan RAB Tersimpan!"
+          : "✓ Draft RAB Tersimpan!",
+        text: `Anggaran "${saved.title}" (${budgetReference(saved.id)}) sudah tersimpan di database.`,
+        timer: 2200,
         showConfirmButton: false
       });
     } catch (err) {
-      setActionError(err.response?.data?.message || "Anggaran/RAB gagal disimpan.");
+      setActionError(err.response?.data?.message || err.message || "Anggaran/RAB gagal disimpan ke database.");
     } finally {
       setBusy(false);
     }
   };
 
-  const handleEditBudget = (request) => {
-    openForm(request);
+  const handleEditBudget = async (request) => {
+    if (busy) return;
+    if (["partially_realized", "fully_realized", "closed"].includes(request.status)) {
+      await showDetail(request);
+      return;
+    }
+    setBusy(true); setActionError(""); setNotice("");
+    try {
+      const fullDetail = await getBudgetDetail(request.id);
+      openForm(fullDetail);
+    } catch (err) {
+      setActionError(err.response?.data?.message || err.message || "Gagal memuat data RAB untuk diedit.");
+    } finally {
+      setBusy(false);
+    }
   };
 
   const handleDeleteBudget = async (request) => {
+    if (busy) return;
     const result = await Swal.fire({
       title: "Hapus Anggaran Ini?",
       html: `
@@ -137,7 +177,7 @@ export default function AnggaranBiaya() {
           <p><strong>Judul:</strong> ${request.title}</p>
           <p><strong>Nomor RAB:</strong> ${budgetReference(request.id)}</p>
           <p><strong>Pagu Anggaran:</strong> ${formatBudgetMoney(request.total_amount)}</p>
-          <p style="margin-top: 8px; color: #e11d48; font-weight: 600;">Pagu anggaran ini akan dihapus dari sistem.</p>
+          <p style="margin-top: 8px; color: #e11d48; font-weight: 600;">Pagu anggaran ini akan dihapus permanen dari database.</p>
         </div>
       `,
       icon: "warning",
@@ -150,35 +190,32 @@ export default function AnggaranBiaya() {
     });
 
     if (result.isConfirmed) {
-      const targetId = request.id;
-
-      // 1. Remove from custom_saved_budgets
-      const customBudgets = JSON.parse(localStorage.getItem("custom_saved_budgets") || "[]");
-      const filteredCustom = customBudgets.filter(b => String(b.id) !== String(targetId));
-      localStorage.setItem("custom_saved_budgets", JSON.stringify(filteredCustom));
-
-      // 2. Track in deleted_budget_ids
-      const deletedIds = JSON.parse(localStorage.getItem("deleted_budget_ids") || "[]");
-      if (!deletedIds.includes(targetId)) {
-        deletedIds.push(targetId);
-        localStorage.setItem("deleted_budget_ids", JSON.stringify(deletedIds));
-      }
-
-      // 3. Try backend call
+      setBusy(true);
+      setActionError("");
       try {
-        await mutateBudget({ action: "cancel", id: targetId }, csrfToken);
-      } catch (err) {}
-
-      // 4. Refresh data
-      void refresh();
-
-      Swal.fire({
-        icon: "success",
-        title: "Anggaran Dihapus",
-        text: `Data anggaran "${request.title}" berhasil dihapus.`,
-        timer: 1800,
-        showConfirmButton: false
-      });
+        await mutateBudget({ action: "delete", id: request.id, version: request.version }, csrfToken);
+        if (detail && Number(detail.id) === Number(request.id)) {
+          setDetail(null);
+        }
+        await refresh();
+        Swal.fire({
+          icon: "success",
+          title: "Anggaran Dihapus",
+          text: `Data anggaran "${request.title}" berhasil dihapus dari database.`,
+          timer: 1800,
+          showConfirmButton: false
+        });
+      } catch (err) {
+        const msg = err.response?.data?.message || err.message || "Gagal menghapus anggaran dari database.";
+        Swal.fire({
+          icon: "error",
+          title: "Tidak Dapat Dihapus",
+          text: msg,
+          confirmButtonColor: "#1a73e8"
+        });
+      } finally {
+        setBusy(false);
+      }
     }
   };
 
@@ -195,10 +232,13 @@ export default function AnggaranBiaya() {
         ...(decision === "approve" ? { approved_items: approvedItems } : {})
       }, csrfToken);
       setDetail(saved); setDecision(null);
-      setNotice(decision === "approve" ? "Anggaran/RAB disetujui sebagai otorisasi pagu. Realisasi dapat dipantau di menu Realisasi." : "Status Anggaran/RAB berhasil diperbarui.");
-      void refresh();
-    } catch (err) { setActionError(err.response?.data?.message || "Keputusan gagal disimpan."); }
-    finally { setBusy(false); }
+      setNotice(decision === "approve" ? "Anggaran/RAB disetujui sebagai otorisasi pagu di database. Realisasi dapat dipantau di menu Realisasi." : "Status Anggaran/RAB berhasil diperbarui.");
+      await refresh();
+    } catch (err) {
+      setActionError(err.response?.data?.message || err.message || "Keputusan gagal disimpan.");
+    } finally {
+      setBusy(false);
+    }
   };
 
   const openForm = (initial) => {
@@ -218,24 +258,25 @@ export default function AnggaranBiaya() {
   const clearFilters = () => { setMonth(""); setStatusFilter(""); setSearch(""); setPage(1); };
 
   const exportHistory = () => {
-    const headers = ["Nomor RAB", "Judul Anggaran", "Departemen", "Periode", "Pengaju", "Tanggal Dibuat", "Tanggal Pengajuan", "Status", "Total Pagu (Rp)", "Admin/Approver", "Tanggal Keputusan", "Catatan"];
+    const headers = ["Nomor RAB", "Judul Anggaran", "Departemen", "Periode", "Pengaju", "Tanggal Dibuat", "Tanggal Pengajuan", "Status", "Total Pagu (Rp)", "Pagu Disetujui (Rp)", "Admin/Approver", "Tanggal Keputusan", "Catatan"];
     const data = filtered.map(request => [
       budgetReference(request.id),
       request.title,
       request.department_name || "Operasional",
       request.period ? request.period.slice(0, 7) : "-",
-      request.created_by_name || "Finance",
+      request.requester_name || request.created_by_name || "Finance",
       request.created_at || "-",
       request.submitted_at || "-",
       BUDGET_STATUS[request.status]?.label || request.status,
       Number(request.total_amount || 0),
+      request.approved_amount != null ? Number(request.approved_amount) : 0,
       request.reviewed_by_name || "-",
       request.reviewed_at || "-",
       request.review_note || "-"
     ]);
     const workbook = XLSX.utils.book_new();
     const sheet = XLSX.utils.aoa_to_sheet([headers, ...data]);
-    sheet["!cols"] = headers.map((_, index) => ({ wch: index === 1 || index === 11 ? 36 : 20 }));
+    sheet["!cols"] = headers.map((_, index) => ({ wch: index === 1 || index === 12 ? 36 : 20 }));
     XLSX.utils.book_append_sheet(workbook, sheet, "Riwayat Pagu Anggaran");
     XLSX.writeFile(workbook, `Pagu_Anggaran_${month || "Semua_Periode"}.xlsx`);
   };
@@ -254,18 +295,19 @@ export default function AnggaranBiaya() {
             <button className="rab-button" disabled={isLoading} onClick={refresh}>
               <RefreshCw size={16} /> Perbarui
             </button>
-            <button className="rab-button" disabled={!filtered.length || !error} onClick={exportHistory}>
+            <button className="rab-button" disabled={!filtered.length || Boolean(error)} onClick={exportHistory}>
               <FileDown size={16} /> Export Laporan
             </button>
-            {/* Tombol Tambah Anggaran: Selalu aktif dan terlihat */}
-            <button
-              className="rab-button rab-button-primary cursor-pointer shadow-sm hover:shadow"
-              disabled={busy}
-              onClick={() => openForm()}
-              title="Buat rencana anggaran / RAB baru"
-            >
-              <Plus size={18} /> Tambah Anggaran
-            </button>
+            {permissions.can_submit && (
+              <button
+                className="rab-button rab-button-primary cursor-pointer shadow-sm hover:shadow"
+                disabled={busy}
+                onClick={() => openForm()}
+                title="Buat rencana anggaran / RAB baru"
+              >
+                <Plus size={18} /> Tambah Anggaran
+              </button>
+            )}
           </div>
         </div>
 
@@ -273,11 +315,16 @@ export default function AnggaranBiaya() {
         <div className="rab-flow">
           <span><FileText size={16} /> 1. Perencanaan Pagu & Kebutuhan</span>
           <i>→</i>
-          <span><Clock size={16} /> 2. Pengajuan Anggaran (Finance/Divisi)</span>
+          <span><Clock size={16} /> 2. Pengajuan Anggaran (Finance/Admin)</span>
           <i>→</i>
           <span><CheckCircle2 size={16} /> 3. Otorisasi & Persetujuan (Admin/CFO)</span>
           <i>→</i>
-          <span className="text-slate-400">4. Realisasi Pengeluaran (Buka Menu Realisasi)</span>
+          <span
+            onClick={() => navigate("/realisasi")}
+            className="text-blue-600 hover:underline cursor-pointer font-semibold"
+          >
+            4. Realisasi Pengeluaran (Buka Menu Realisasi)
+          </span>
         </div>
 
         {/* Notifikasi Error / Sukses */}
@@ -298,7 +345,7 @@ export default function AnggaranBiaya() {
         <div className="rab-stats">
           {[
             { label: "Total Pagu Diajukan", value: sum(), count: requests.length, icon: FileText, tone: "blue" },
-            { label: "Menunggu Persetujuan", value: sum("submitted"), count: requests.filter(item => item.status === "submitted").length, icon: Clock, tone: "amber" },
+            { label: "Menunggu Persetujuan", value: sum("submitted"), count: requests.filter(item => ["submitted", "under_review"].includes(item.status)).length, icon: Clock, tone: "amber" },
             { label: "Anggaran Disetujui (Pagu Sah)", value: sum("approved"), count: requests.filter(item => ["approved", "partially_realized", "fully_realized", "closed"].includes(item.status)).length, icon: CheckCircle2, tone: "green" },
             { label: "Pengajuan Ditolak", value: sum("rejected"), count: requests.filter(item => item.status === "rejected").length, icon: XCircle, tone: "rose" }
           ].map(card => {
@@ -318,15 +365,18 @@ export default function AnggaranBiaya() {
         <section className="rab-panel">
           <div className="rab-panel-header flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div>
-              <h2>Daftar Rencana Anggaran Biaya (Pagu Riil)</h2>
-              <p>{updatedAt ? `Sinkronisasi terakhir ${updatedAt.toLocaleTimeString("id-ID")}` : "Data anggaran operasional LPK Creativa"}</p>
+              <h2>Daftar Rencana Anggaran Biaya (Pagu Riil Database)</h2>
+              <p>{updatedAt ? `Sinkronisasi server terakhir ${updatedAt.toLocaleTimeString("id-ID")}` : "Data anggaran operasional LPK Creativa"}</p>
             </div>
-            <button
-              className="rab-button rab-button-primary rab-button-small cursor-pointer"
-              onClick={() => openForm()}
-            >
-              <Plus size={15} /> Tambah Anggaran
-            </button>
+            {permissions.can_submit && (
+              <button
+                className="rab-button rab-button-primary rab-button-small cursor-pointer"
+                disabled={busy}
+                onClick={() => openForm()}
+              >
+                <Plus size={15} /> Tambah Anggaran
+              </button>
+            )}
           </div>
 
           {/* Filter Bar */}
@@ -372,65 +422,99 @@ export default function AnggaranBiaya() {
               </thead>
               <tbody>
                 {isLoading ? (
-                  <tr><td className="rab-empty" colSpan={7}>Memuat daftar anggaran…</td></tr>
+                  <tr><td className="rab-empty" colSpan={7}>Memuat daftar anggaran dari database…</td></tr>
                 ) : rows.length ? (
-                  rows.map(request => (
-                    <tr key={request.id}>
-                      <td>
-                        <strong>{request.title}</strong>
-                        <span className="rab-cell-caption">
-                          {budgetReference(request.id)}
-                          {request.department_name ? ` · ${request.department_name}` : ""}
-                        </span>
-                      </td>
-                      <td>{formatBudgetMonth(request.period || new Date().toISOString())}</td>
-                      <td>{request.created_by_name || "Finance LPK"}</td>
-                      <td>{formatBudgetDate(request.submitted_at || request.created_at)}</td>
-                      <td><strong>{formatBudgetMoney(request.total_amount)}</strong></td>
-                      <td>
-                        <span className={`rab-status ${BUDGET_STATUS[request.status]?.className || "bg-slate-100 text-slate-700"}`}>
-                          {BUDGET_STATUS[request.status]?.label || request.status}
-                        </span>
-                      </td>
-                      <td>
-                        <div className="flex items-center gap-1.5 flex-wrap">
-                          <button
-                            className="rab-button rab-button-small cursor-pointer"
-                            disabled={busy}
-                            onClick={() => showDetail(request)}
-                            title="Lihat Rincian & Riwayat RAB"
-                          >
-                            <Eye size={13} /> Rincian
-                          </button>
-                          <button
-                            className="rab-button rab-button-small cursor-pointer hover:bg-amber-50 hover:text-amber-700 hover:border-amber-300"
-                            disabled={busy}
-                            onClick={() => handleEditBudget(request)}
-                            title="Edit Anggaran ini"
-                          >
-                            <Pencil size={13} className="text-amber-600" /> Edit
-                          </button>
-                          <button
-                            className="rab-button rab-button-small cursor-pointer hover:bg-rose-50 hover:text-rose-600 hover:border-rose-300"
-                            disabled={busy}
-                            onClick={() => handleDeleteBudget(request)}
-                            title="Hapus Anggaran ini"
-                          >
-                            <Trash2 size={13} className="text-rose-500" /> Hapus
-                          </button>
-                          {request.status === "approved" && (
-                            <button
-                              className="rab-button rab-button-small rab-button-primary cursor-pointer"
-                              onClick={() => navigate("/realisasi")}
-                              title="Buka monitoring di Halaman Realisasi"
-                            >
-                              Lihat Realisasi
-                            </button>
+                  rows.map(request => {
+                    const isOwn = Number(request.created_by) === Number(permissions.actor_id);
+                    const canEditRow =
+                      !["partially_realized", "fully_realized", "closed"].includes(request.status) &&
+                      (permissions.can_approve || (isOwn && request.status !== "approved"));
+                    const canApproveRow =
+                      permissions.can_approve &&
+                      ["submitted", "under_review"].includes(request.status) &&
+                      (!isOwn || permissions.can_self_approve);
+                    const canDeleteRow =
+                      !["partially_realized", "fully_realized", "closed"].includes(request.status) &&
+                      (permissions.can_approve || (isOwn && ["draft", "submitted", "under_review", "cancelled", "rejected"].includes(request.status)));
+
+                    return (
+                      <tr key={request.id}>
+                        <td>
+                          <strong>{request.title}</strong>
+                          <span className="rab-cell-caption">
+                            {budgetReference(request.id)}
+                            {request.department_name ? ` · ${request.department_name}` : ""}
+                          </span>
+                        </td>
+                        <td>{formatBudgetMonth(request.period || new Date().toISOString())}</td>
+                        <td>
+                          <span>{request.requester_name || request.created_by_name || "Finance LPK"}</span>
+                          {request.requester_name && request.created_by_name && request.requester_name !== request.created_by_name && (
+                            <span className="rab-cell-caption">Input: {request.created_by_name}</span>
                           )}
-                        </div>
-                      </td>
-                    </tr>
-                  ))
+                        </td>
+                        <td>{formatBudgetDate(request.submitted_at || request.created_at)}</td>
+                        <td><strong>{formatBudgetMoney(request.approved_amount ?? request.total_amount)}</strong></td>
+                        <td>
+                          <span className={`rab-status ${BUDGET_STATUS[request.status]?.className || "bg-slate-100 text-slate-700"}`}>
+                            {BUDGET_STATUS[request.status]?.label || request.status}
+                          </span>
+                        </td>
+                        <td>
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            <button
+                              className="rab-button rab-button-small cursor-pointer"
+                              disabled={busy}
+                              onClick={() => showDetail(request)}
+                              title="Lihat Rincian & Riwayat RAB"
+                            >
+                              <Eye size={13} /> Lihat Rincian
+                            </button>
+                            {canEditRow && (
+                              <button
+                                className="rab-button rab-button-small cursor-pointer hover:bg-amber-50 hover:text-amber-700 hover:border-amber-300"
+                                disabled={busy}
+                                onClick={() => handleEditBudget(request)}
+                                title="Edit RAB ini"
+                              >
+                                <Pencil size={13} className="text-amber-600" /> Edit
+                              </button>
+                            )}
+                            {canApproveRow && (
+                              <button
+                                className="rab-button rab-button-small rab-button-primary cursor-pointer"
+                                style={{ background: "#059669", borderColor: "#059669" }}
+                                disabled={busy}
+                                onClick={() => showDetail(request, "approve")}
+                                title="Otorisasi & Setujui RAB ini"
+                              >
+                                <ShieldCheck size={13} /> Setujui
+                              </button>
+                            )}
+                            {canDeleteRow && (
+                              <button
+                                className="rab-button rab-button-small cursor-pointer hover:bg-rose-50 hover:text-rose-600 hover:border-rose-300"
+                                disabled={busy}
+                                onClick={() => handleDeleteBudget(request)}
+                                title="Hapus Anggaran ini"
+                              >
+                                <Trash2 size={13} className="text-rose-500" /> Hapus
+                              </button>
+                            )}
+                            {["approved", "partially_realized", "fully_realized"].includes(request.status) && (
+                              <button
+                                className="rab-button rab-button-small rab-button-primary cursor-pointer"
+                                onClick={() => navigate("/realisasi")}
+                                title="Buka monitoring di Halaman Realisasi"
+                              >
+                                Lihat Realisasi
+                              </button>
+                            )}
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })
                 ) : (
                   <tr>
                     <td colSpan={7} className="rab-empty">
@@ -438,12 +522,14 @@ export default function AnggaranBiaya() {
                         <p className="text-slate-500 font-medium">
                           Belum ada anggaran yang terdaftar untuk filter ini.
                         </p>
-                        <button
-                          className="rab-button rab-button-primary cursor-pointer"
-                          onClick={() => openForm()}
-                        >
-                          <Plus size={16} /> Buat Anggaran Pertama
-                        </button>
+                        {permissions.can_submit && (
+                          <button
+                            className="rab-button rab-button-primary cursor-pointer"
+                            onClick={() => openForm()}
+                          >
+                            <Plus size={16} /> Buat Anggaran Pertama
+                          </button>
+                        )}
                       </div>
                     </td>
                   </tr>
@@ -490,7 +576,7 @@ export default function AnggaranBiaya() {
               </thead>
               <tbody>
                 {!monthlyHistory.length ? (
-                  <tr><td className="rab-empty" colSpan={7}>Ringkasan bulanan akan tampil otomatis.</td></tr>
+                  <tr><td className="rab-empty" colSpan={7}>Ringkasan bulanan akan tampil otomatis setelah RAB ditambahkan.</td></tr>
                 ) : (
                   monthlyHistory.map(group => (
                     <tr key={group.period}>
@@ -520,6 +606,7 @@ export default function AnggaranBiaya() {
         {form && (
           <BudgetRequestForm
             initial={form}
+            permissions={permissions}
             saving={busy}
             error={actionError}
             onSave={save}
@@ -534,6 +621,7 @@ export default function AnggaranBiaya() {
             busy={busy}
             onClose={() => setDetail(null)}
             onEdit={() => openForm(detail)}
+            onDelete={handleDeleteBudget}
             onCopy={() => openForm({ ...detail, copy_attachment_from: detail.id, id: undefined, version: undefined })}
             onAction={openDecision}
             onRealize={() => navigate("/realisasi")}
@@ -560,12 +648,12 @@ export default function AnggaranBiaya() {
                   </div>
                   <p className="rab-confirm-description">
                     {decision === "approve"
-                      ? "Persetujuan menetapkan batas plafon anggaran yang sah. Pengeluaran aktual dipantau pada halaman Realisasi."
+                      ? "Persetujuan menetapkan batas plafon anggaran yang sah di database. Pengeluaran aktual dipantau pada halaman Realisasi."
                       : decision === "submit"
-                      ? "RAB akan dikunci setelah diajukan dan diteruskan ke Manajemen/Admin untuk diverifikasi."
-                      : decision === "cancel"
-                      ? "Pengajuan dibatalkan namun tetap tersimpan dalam riwayat pembatalan."
-                      : "Pengajuan yang ditolak tetap tercatat dalam arsip historis."}
+                        ? "RAB akan dikunci setelah diajukan dan diteruskan ke Manajemen/Admin untuk diverifikasi."
+                        : decision === "cancel"
+                          ? "Pengajuan dibatalkan namun tetap tersimpan dalam riwayat pembatalan."
+                          : "Pengajuan yang ditolak tetap tercatat dalam arsip historis."}
                   </p>
                   {decision === "approve" && (detail.items || []).map(item => (
                     <label key={item.id}>

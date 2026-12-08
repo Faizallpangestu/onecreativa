@@ -148,10 +148,11 @@ try {
             }
         }
 
-        $isCicilanStudent = (stripos($metodePembayaran, 'cicil') !== false || stripos($metodePembayaran, 'dp') !== false);
+        $isDanaTalangStudent = (stripos($program, 'kaigo') !== false || stripos($program, 'talang') !== false);
+        $isCicilanStudent = $isDanaTalangStudent ? false : (stripos($metodePembayaran, 'cicil') !== false || stripos($metodePembayaran, 'dp') !== false);
         $totalBiaya = (float)($p['total_biaya'] ?? $details['total_biaya'] ?? 0);
         if ($totalBiaya <= 0) {
-            $totalBiaya = $isCicilanStudent ? 15000000.00 : 12000000.00;
+            $totalBiaya = $isDanaTalangStudent ? 5000000.00 : ($isCicilanStudent ? 15000000.00 : 12000000.00);
         }
 
         $status = $hasPaidRemote ? 'Aktif' : $classified['status'];
@@ -373,8 +374,8 @@ try {
         $checkInvStmt->close();
 
         if (!$invFound && $isNewApplicant) {
-            $isCicilan = (stripos($metodePembayaran, 'cicil') !== false || stripos($metodePembayaran, 'dp') !== false);
-            $finalTotal = $totalBiaya > 0 ? (float)$totalBiaya : ($isCicilan ? 15000000.00 : 12000000.00);
+            $isCicilan = $isDanaTalangStudent ? false : (stripos($metodePembayaran, 'cicil') !== false || stripos($metodePembayaran, 'dp') !== false);
+            $finalTotal = $totalBiaya > 0 ? (float)$totalBiaya : ($isDanaTalangStudent ? 5000000.00 : ($isCicilan ? 15000000.00 : 12000000.00));
             $metodeLabel = $isCicilan ? 'Cicilan' : 'Full Payment';
             $keterangan = "{$program} ({$metodeLabel})";
 
@@ -393,8 +394,8 @@ try {
             } else {
                 $installments[] = [
                     'id' => 1,
-                    'deskripsi' => 'FULL PAYMENT',
-                    'keterangan' => 'FULL PAYMENT',
+                    'deskripsi' => $isDanaTalangStudent ? 'FULL PAYMENT (DEPOSIT KOMITMEN)' : 'FULL PAYMENT',
+                    'keterangan' => $isDanaTalangStudent ? 'FULL PAYMENT (DEPOSIT KOMITMEN)' : 'FULL PAYMENT',
                     'jatuhTempo' => date('Y-m-d', strtotime('+2 days')),
                     'nominal' => (float)$finalTotal,
                 ];
@@ -425,8 +426,10 @@ try {
                 'subtotal' => (float)$finalTotal,
                 'items' => [[
                     'id' => 1,
-                    'deskripsi' => "{$program} ({$metodeLabel})",
-                    'subdeskripsi' => "Biaya Pendidikan Bahasa Jepang dan Pelatihan Skill - " . ($kota ?: 'Cianjur'),
+                    'deskripsi' => $isDanaTalangStudent ? "Deposit Komitmen {$program} (Full Payment)" : "{$program} ({$metodeLabel})",
+                    'subdeskripsi' => $isDanaTalangStudent
+                        ? "Deposit Komitmen Program Kaigo Dana Talang (100% Refund saat Terbang ke Jepang) - " . ($kota ?: 'Cianjur')
+                        : "Biaya Pendidikan Bahasa Jepang dan Pelatihan Skill - " . ($kota ?: 'Cianjur'),
                     'harga' => (float)$finalTotal,
                     'diskon' => 0,
                     'jumlah' => (float)$finalTotal,

@@ -58,7 +58,10 @@ try {
     $retry = budget_mutate($conn, $finance, $input);
     verify($retry['id'] === $draft['id'] && count($retry['history']) === 1, 'Create retry does not duplicate RAB or history');
     denied(fn() => budget_mutate($conn, $ga, $input), 403, 'Other roles denied');
-    denied(fn() => budget_mutate($conn, $admin, $input), 403, 'Admin cannot impersonate Finance to create');
+    $adminCreated = budget_mutate($conn, $admin, ['action' => 'create', 'request_key' => 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', 'title' => 'RAB Disusun Admin', 'period' => '2026-10', 'notes' => 'Disusun langsung oleh Admin', 'submit' => true, 'auto_approve' => true, 'items' => [['category' => 'Operasional Kantor', 'description' => 'Kebutuhan Admin', 'quantity' => 1, 'unit' => 'paket', 'unit_price' => '75000.00']]]);
+    verify($adminCreated['status'] === 'approved' && (int)$adminCreated['created_by'] === 2, 'Admin can compose and directly authorize RAB');
+    $deletedAdminRab = budget_mutate($conn, $admin, ['action' => 'delete', 'id' => $adminCreated['id'], 'version' => $adminCreated['version']]);
+    verify(($deletedAdminRab['deleted'] ?? false) === true, 'Unrealized RAB can be deleted cleanly from DB');
     denied(fn() => budget_mutate($conn, $other, ['action'=>'save','id'=>$draft['id'],'version'=>1]+$input), 403, 'Other Finance cannot edit draft');
     denied(fn() => budget_mutate($conn, $finance, ['action'=>'approve','id'=>$draft['id'],'version'=>1]), 403, 'Finance cannot approve');
     denied(fn() => budget_mutate($conn, $admin, ['action'=>'approve','id'=>$draft['id'],'version'=>1]), 409, 'Admin cannot approve draft');

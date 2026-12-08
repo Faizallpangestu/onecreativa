@@ -1,11 +1,10 @@
-import { useEffect, useState, useMemo } from "react";
+import { useEffect, useState, useMemo, useCallback } from "react";
 import { useNavigate } from "react-router-dom";
+import axios from "axios";
 import {
-  BarChart2, TrendingUp, CheckCircle2, Clock, Plus,
+  BarChart2, TrendingUp, CheckCircle2, Plus,
   Search, RefreshCw, FileDown, ShieldCheck, Wallet,
-  Calendar, Building2, Tag, Eye, ArrowUpRight, DollarSign,
-  AlertTriangle, Check, X, FileText, Image as ImageIcon,
-  ChevronRight, UploadCloud
+  X
 } from "lucide-react";
 import Swal from "sweetalert2";
 import * as XLSX from "xlsx-js-style";
@@ -13,15 +12,16 @@ import Layout from "../components/Layout";
 import useBudgetRequests from "../hooks/useBudgetRequests";
 import {
   budgetReference, formatBudgetMoney, formatBudgetMonth,
-  formatBudgetDate, DEFAULT_REAL_BUDGETS
+  realizeBudgetDirect
 } from "../utils/budgetApi";
+import { fetchCashBankOptions, buildCashBankOptions } from "../utils/cashBankAccounts";
 import "./AnggaranBiaya.css";
 
 const formatRp = (n) => "Rp " + Number(n || 0).toLocaleString("id-ID");
 
 export default function RealisasiAnggaran() {
   const navigate = useNavigate();
-  const { requests, isLoading, error, refresh } = useBudgetRequests();
+  const { requests, csrfToken, isLoading, error, refresh } = useBudgetRequests();
 
   const [search, setSearch] = useState("");
   const [deptFilter, setDeptFilter] = useState("Semua Departemen");
@@ -29,42 +29,70 @@ export default function RealisasiAnggaran() {
   const [selectedBudgetForDetail, setSelectedBudgetForDetail] = useState(null);
   const [showRealizeModal, setShowRealizeModal] = useState(false);
   const [targetBudgetForRealize, setTargetBudgetForRealize] = useState(null);
+  const [savingRealization, setSavingRealization] = useState(false);
+  const [proofFile, setProofFile] = useState(null);
+  const [bankOptions, setBankOptions] = useState(() => buildCashBankOptions(null));
 
-  // Form State Catat Realisasi Cepat
+  // Form State Catat Realisasi ke Database
   const [formRealize, setFormRealize] = useState({
     budgetId: "",
     nominal: "",
     tanggal: new Date().toISOString().slice(0, 10),
     deskripsi: "",
-    sumberDana: "Bank BCA Operasional",
+    sumberDana: "BCA (1832-918-428)",
+    bankAccountId: 0,
     vendor: "",
-    buktiFoto: ""
+    buktiLink: ""
   });
 
-  // Ambil transaksi pengeluaran aktual dari local storage
-  const [expenses, setExpenses] = useState(() => {
+  // Ambil transaksi pengeluaran aktual langsung dari database MySQL
+  const [expenses, setExpenses] = useState([]);
+
+  const loadVerifiedExpenses = useCallback(async () => {
     try {
-      const raw = localStorage.getItem("finance_expense_data");
-      if (raw) return JSON.parse(raw);
-    } catch (e) {}
-    return [];
-  });
+      const [finRes, bankOpts] = await Promise.all([
+        axios.get("/api/finance.php", { params: { type: "expense", _t: Date.now() } }).catch(() => null),
+        fetchCashBankOptions().catch(() => buildCashBankOptions(null))
+      ]);
+      if (Array.isArray(bankOpts) && bankOpts.length > 0) {
+        setBankOptions(bankOpts);
+      }
+      if (finRes?.data?.status === "success" && Array.isArray(finRes.data.data)) {
+        const mapped = finRes.data.data.map(row => ({
+          id: row.id,
+          tanggal: row.transaction_date,
+          kategori: row.category || "Beban Operasional",
+          deskripsi: row.description || "Pengeluaran Operasional",
+          sumberDana: row.bank_name || "Rekening Operasional",
+          nominal: Number(row.amount || 0),
+          status: row.status || "Paid",
+          vendor: row.party_display || row.party_name || row.source || "Vendor LPK"
+        }));
+        setExpenses(mapped);
+      }
+    } catch {
+      // Ignore background fetch error
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadVerifiedExpenses();
+  }, [loadVerifiedExpenses]);
 
   // Sinkronkan daftar anggaran yang sudah disetujui (Approved)
   const approvedBudgets = useMemo(() => {
-    const list = requests.filter(r =>
+    return requests.filter(r =>
       ["approved", "partially_realized", "fully_realized", "closed"].includes(r.status) ||
       Number(r.approved_amount || 0) > 0
     );
-    return list;
   }, [requests]);
 
   // Kalkulasi CFO Metrics Variance
   const cfoMetrics = useMemo(() => {
-    const totalPagu = approvedBudgets.reduce((s, r) => s + Number(r.approved_amount || r.total_amount || 0), 0);
+    const totalPagu = approvedBudgets.reduce((s, r) => s + Number(r.approved_amount ?? r.total_amount ?? 0), 0);
     const totalCommitted = approvedBudgets.reduce((s, r) => s + Number(r.committed_amount || 0), 0);
     const totalRealized = approvedBudgets.reduce((s, r) => s + Number(r.realized_amount || 0), 0);
-    const totalSisa = Math.max(0, totalPagu - totalRealized);
+    const totalSisa = Math.max(0, totalPagu - totalCommitted - totalRealized);
     const absorptionRate = totalPagu > 0 ? Math.min(100, Math.round((totalRealized / totalPagu) * 100)) : 0;
 
     return {
@@ -85,9 +113,9 @@ export default function RealisasiAnggaran() {
         budgetReference(b.id)
       ].some(t => t.toLowerCase().includes(search.toLowerCase()));
 
-      const matchDept = deptFilter === "Semua Departemen" || (b.department_name && b.department_name === deptFilter);
-      
-      const approvedAmt = Number(b.approved_amount || b.total_amount || 0);
+      const matchDept = deptFilter === "Semua Departemen" || (b.department_name || "Operasional & Umum") === deptFilter;
+
+      const approvedAmt = Number(b.approved_amount ?? b.total_amount ?? 0);
       const realizedAmt = Number(b.realized_amount || 0);
       const pct = approvedAmt > 0 ? Math.round((realizedAmt / approvedAmt) * 100) : 0;
 
@@ -107,9 +135,29 @@ export default function RealisasiAnggaran() {
     return ["Semua Departemen", ...Array.from(setDept)];
   }, [approvedBudgets]);
 
-  // Handler Submit Catat Realisasi Baru
-  const handleSaveRealization = (e) => {
+  const openRealizeModalFor = (budgetItem = null) => {
+    const defaultBudget = budgetItem || approvedBudgets[0] || null;
+    const firstBank = bankOptions[0] || {};
+    setTargetBudgetForRealize(defaultBudget);
+    setProofFile(null);
+    setFormRealize({
+      budgetId: defaultBudget ? String(defaultBudget.id) : "",
+      nominal: "",
+      tanggal: new Date().toISOString().slice(0, 10),
+      deskripsi: defaultBudget ? `Realisasi ${defaultBudget.title}` : "",
+      sumberDana: firstBank.value || "BCA (1832-918-428)",
+      bankAccountId: Number(firstBank.bankAccountId || 0),
+      vendor: "",
+      buktiLink: ""
+    });
+    setShowRealizeModal(true);
+  };
+
+  // Handler Submit Catat Realisasi Baru ke Database MySQL
+  const handleSaveRealization = async (e) => {
     e.preventDefault();
+    if (savingRealization) return;
+
     const budgetId = formRealize.budgetId || targetBudgetForRealize?.id;
     if (!budgetId) {
       Swal.fire("Pilih Pos Anggaran", "Silakan tentukan pos anggaran yang akan direalisasikan.", "warning");
@@ -125,94 +173,51 @@ export default function RealisasiAnggaran() {
     const matchedBudget = approvedBudgets.find(b => String(b.id) === String(budgetId));
     const budgetTitle = matchedBudget?.title || "Anggaran Operasional";
 
-    // 1. Update Realized Amount di custom_saved_budgets
-    const customBudgets = JSON.parse(localStorage.getItem("custom_saved_budgets") || "[]");
-    const mergedBudgets = customBudgets;
-    const budgetIdx = mergedBudgets.findIndex(b => String(b.id) === String(budgetId));
-
-    if (budgetIdx >= 0) {
-      const oldRealized = Number(mergedBudgets[budgetIdx].realized_amount || 0);
-      const approvedVal = Number(mergedBudgets[budgetIdx].approved_amount || mergedBudgets[budgetIdx].total_amount || 0);
-      const newRealized = oldRealized + nominalNum;
-      const newRemaining = Math.max(0, approvedVal - newRealized);
-
-      mergedBudgets[budgetIdx] = {
-        ...mergedBudgets[budgetIdx],
-        realized_amount: newRealized,
-        remaining_amount: newRemaining,
-        status: newRemaining === 0 ? "fully_realized" : "partially_realized"
-      };
-      localStorage.setItem("custom_saved_budgets", JSON.stringify(mergedBudgets));
-    }
-
-    // 2. Tambahkan ke Transaksi Pengeluaran Riil (finance_expense_data)
-    const newExpenseEntry = {
-      id: Date.now(),
-      tanggal: formRealize.tanggal,
-      kategori: matchedBudget?.department_name?.includes("Pendidikan") ? "Pendidikan" : "Operasional",
-      deskripsi: formRealize.deskripsi || `Realisasi ${budgetTitle} (#${budgetReference(budgetId)})`,
-      sumberDana: formRealize.sumberDana,
-      nominal: nominalNum,
-      status: "Paid",
-      vendor: formRealize.vendor || "Mitra / Vendor LPK",
-      buktiBayar: formRealize.buktiFoto || "",
-      waktuPelunasan: `${formRealize.tanggal}T11:00`,
-      petugasPelunasan: "FINANCE LPK CREATIVA"
-    };
-
-    const updatedExpenses = [newExpenseEntry, ...expenses];
-    setExpenses(updatedExpenses);
-    localStorage.setItem("finance_expense_data", JSON.stringify(updatedExpenses));
-
-    // 3. Potong Saldo Rekening Bank / Kas
+    setSavingRealization(true);
     try {
-      const rekRaw = localStorage.getItem("finance_rekening_data");
-      if (rekRaw) {
-        const reks = JSON.parse(rekRaw);
-        const updatedReks = reks.map(r => {
-          if (formRealize.sumberDana.includes("BCA") && r.nama?.includes("BCA")) {
-            return { ...r, saldo: Math.max(0, Number(r.saldo || 0) - nominalNum) };
-          }
-          if (formRealize.sumberDana.includes("Petty") && (r.nama?.includes("Petty") || r.nama?.includes("Kas"))) {
-            return { ...r, saldo: Math.max(0, Number(r.saldo || 0) - nominalNum) };
-          }
-          return r;
-        });
-        localStorage.setItem("finance_rekening_data", JSON.stringify(updatedReks));
-      }
-    } catch (err) {}
+      await realizeBudgetDirect(
+        {
+          budget_request_id: Number(budgetId),
+          amount: nominalNum,
+          transaction_date: formRealize.tanggal,
+          description: formRealize.deskripsi || `Realisasi ${budgetTitle} (#${budgetReference(budgetId)})`,
+          sumber_dana: formRealize.sumberDana,
+          bank_account_id: Number(formRealize.bankAccountId || 0),
+          vendor: formRealize.vendor || "Mitra / Vendor LPK",
+          attachment_link: formRealize.buktiLink || ""
+        },
+        proofFile,
+        csrfToken
+      );
 
-    // 4. Refresh & Reset
-    refresh();
-    setShowRealizeModal(false);
-    setTargetBudgetForRealize(null);
-    setFormRealize({
-      budgetId: "",
-      nominal: "",
-      tanggal: new Date().toISOString().slice(0, 10),
-      deskripsi: "",
-      sumberDana: "Bank BCA Operasional",
-      vendor: "",
-      buktiFoto: ""
-    });
+      await Promise.all([refresh(), loadVerifiedExpenses()]);
+      setShowRealizeModal(false);
+      setTargetBudgetForRealize(null);
+      setProofFile(null);
 
-    Swal.fire({
-      icon: "success",
-      title: "✓ Realisasi Berhasil Dicatat!",
-      html: `
-        <div style="font-size: 13px; text-align: left; line-height: 1.6; color: #334155;">
-          <p><strong>Pos Anggaran:</strong> ${budgetTitle}</p>
-          <p><strong>Nominal Realisasi:</strong> ${formatRp(nominalNum)}</p>
-          <p><strong>Sumber Dana:</strong> ${formRealize.sumberDana}</p>
-          <p><strong>Tanggal Bayar:</strong> ${formRealize.tanggal}</p>
-          <p style="margin-top: 8px; font-size: 12px; color: #64748b;">
-            Pengeluaran ini telah otomatis tercatat ke Buku Transaksi Pengeluaran dan memotong sisa pagu anggaran.
-          </p>
-        </div>
-      `,
-      confirmButtonColor: "#059669",
-      confirmButtonText: "Selesai"
-    });
+      Swal.fire({
+        icon: "success",
+        title: "✓ Realisasi Berhasil Dicatat!",
+        html: `
+          <div style="font-size: 13px; text-align: left; line-height: 1.6; color: #334155;">
+            <p><strong>Pos Anggaran:</strong> ${budgetTitle}</p>
+            <p><strong>Nominal Realisasi:</strong> ${formatRp(nominalNum)}</p>
+            <p><strong>Sumber Dana:</strong> ${formRealize.sumberDana}</p>
+            <p><strong>Tanggal Bayar:</strong> ${formRealize.tanggal}</p>
+            <p style="margin-top: 8px; font-size: 12px; color: #64748b;">
+              Pengeluaran ini telah tersimpan permanen di database MySQL, tercatat ke Buku Pengeluaran & Jurnal Kas/Bank, serta memotong sisa pagu anggaran.
+            </p>
+          </div>
+        `,
+        confirmButtonColor: "#059669",
+        confirmButtonText: "Selesai"
+      });
+    } catch (err) {
+      const msg = err?.response?.data?.message || err?.message || "Gagal menyimpan realisasi ke database.";
+      Swal.fire("Gagal Mencatat Realisasi", msg, "error");
+    } finally {
+      setSavingRealization(false);
+    }
   };
 
   const exportRealisasiReport = () => {
@@ -222,9 +227,10 @@ export default function RealisasiAnggaran() {
       "Sisa Pagu (Rp)", "Penyerapan (%)", "Status Kontrol"
     ];
     const data = filteredBudgets.map(b => {
-      const approvedAmt = Number(b.approved_amount || b.total_amount || 0);
+      const approvedAmt = Number(b.approved_amount ?? b.total_amount ?? 0);
+      const committedAmt = Number(b.committed_amount || 0);
       const realizedAmt = Number(b.realized_amount || 0);
-      const sisaAmt = Math.max(0, approvedAmt - realizedAmt);
+      const sisaAmt = Math.max(0, approvedAmt - committedAmt - realizedAmt);
       const pct = approvedAmt > 0 ? Math.round((realizedAmt / approvedAmt) * 100) : 0;
       let status = "Efisien (Aman)";
       if (pct > 95) status = "Overbudget / Kritis";
@@ -236,7 +242,7 @@ export default function RealisasiAnggaran() {
         b.department_name || "Operasional",
         b.period ? b.period.slice(0, 7) : "-",
         approvedAmt,
-        Number(b.committed_amount || 0),
+        committedAmt,
         realizedAmt,
         sisaAmt,
         `${pct}%`,
@@ -262,18 +268,21 @@ export default function RealisasiAnggaran() {
             <p>Monitoring penyerapan pagu dana riil terhadap pengeluaran aktual operasional, honor pengajar, dan sarana LPK Creativa.</p>
           </div>
           <div className="rab-heading-actions">
-            <button className="rab-button" onClick={() => refresh()}>
+            <button
+              className="rab-button"
+              disabled={isLoading}
+              onClick={() => { void refresh(); void loadVerifiedExpenses(); }}
+            >
               <RefreshCw size={16} /> Perbarui
             </button>
-            <button className="rab-button" onClick={exportRealisasiReport}>
+            <button className="rab-button" disabled={!filteredBudgets.length} onClick={exportRealisasiReport}>
               <FileDown size={16} /> Export Realisasi
             </button>
             <button
               className="rab-button rab-button-primary cursor-pointer shadow-sm hover:shadow"
-              onClick={() => {
-                setTargetBudgetForRealize(approvedBudgets[0] || null);
-                setShowRealizeModal(true);
-              }}
+              disabled={!approvedBudgets.length}
+              onClick={() => openRealizeModalFor()}
+              title={approvedBudgets.length ? "Catat realisasi anggaran" : "Setujui minimal satu RAB terlebih dahulu di menu Anggaran"}
             >
               <Plus size={18} /> Catat Realisasi Baru
             </button>
@@ -282,14 +291,25 @@ export default function RealisasiAnggaran() {
 
         {/* ── ALUR KEUANGAN ── */}
         <div className="rab-flow">
-          <span className="text-slate-400">1. Pagu Anggaran (Di Menu Anggaran)</span>
+          <span
+            onClick={() => navigate("/anggaran")}
+            className="text-blue-600 hover:underline cursor-pointer font-semibold"
+          >
+            1. Pagu Anggaran (Buka Menu Anggaran)
+          </span>
           <i>→</i>
-          <span className="text-slate-400">2. Persetujuan Manajemen</span>
+          <span className="text-slate-500">2. Persetujuan Manajemen</span>
           <i>→</i>
           <span className="text-blue-700 font-bold"><Wallet size={16} /> 3. Pembayaran Beban Kas Riil</span>
           <i>→</i>
           <span className="text-emerald-700 font-bold"><BarChart2 size={16} /> 4. Realisasi Aktual & Kontrol Pagu</span>
         </div>
+
+        {error && (
+          <div className="rab-error" role="alert">
+            <span>{error}</span>
+          </div>
+        )}
 
         {/* ── 4 KARTU KPI EKSEKUTIF REALISASI (CFO METRICS) ── */}
         <div className="rab-stats">
@@ -322,13 +342,12 @@ export default function RealisasiAnggaran() {
             </strong>
             <div className="rab-progress-track">
               <div
-                className={`rab-progress-bar ${
-                  cfoMetrics.absorptionRate > 95
+                className={`rab-progress-bar ${cfoMetrics.absorptionRate > 95
                     ? "rab-progress-rose"
                     : cfoMetrics.absorptionRate > 75
-                    ? "rab-progress-amber"
-                    : "rab-progress-green"
-                }`}
+                      ? "rab-progress-amber"
+                      : "rab-progress-green"
+                  }`}
                 style={{ width: `${Math.min(100, cfoMetrics.absorptionRate)}%` }}
               />
             </div>
@@ -339,7 +358,7 @@ export default function RealisasiAnggaran() {
         <section className="rab-panel">
           <div className="rab-panel-header flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div>
-              <h2>Laporan Penyerapan Anggaran (Data Riil)</h2>
+              <h2>Laporan Penyerapan Anggaran (Data Riil Database)</h2>
               <p>Perbandingan nominal pagu yang disetujui terhadap beban kas riil yang telah terverifikasi.</p>
             </div>
             <div className="flex items-center gap-2">
@@ -425,18 +444,38 @@ export default function RealisasiAnggaran() {
                 </tr>
               </thead>
               <tbody>
-                {filteredBudgets.length === 0 ? (
+                {isLoading ? (
                   <tr>
                     <td colSpan={9} className="rab-empty">
-                      <p className="text-slate-500 font-medium py-4">Tidak ada data realisasi yang cocok dengan filter.</p>
+                      <p className="text-slate-500 font-medium py-4">Memuat data realisasi anggaran dari database…</p>
+                    </td>
+                  </tr>
+                ) : filteredBudgets.length === 0 ? (
+                  <tr>
+                    <td colSpan={9} className="rab-empty">
+                      <div className="py-5 flex flex-col items-center gap-2">
+                        <p className="text-slate-500 font-medium">
+                          {approvedBudgets.length === 0
+                            ? "Belum ada RAB berstatus Disetujui di database. Buat dan setujui RAB di halaman Anggaran terlebih dahulu."
+                            : "Tidak ada data realisasi yang cocok dengan filter."}
+                        </p>
+                        {approvedBudgets.length === 0 && (
+                          <button
+                            className="rab-button rab-button-primary cursor-pointer"
+                            onClick={() => navigate("/anggaran")}
+                          >
+                            Buka Halaman Anggaran (RAB)
+                          </button>
+                        )}
+                      </div>
                     </td>
                   </tr>
                 ) : (
                   filteredBudgets.map(item => {
-                    const approvedAmt = Number(item.approved_amount || item.total_amount || 0);
+                    const approvedAmt = Number(item.approved_amount ?? item.total_amount ?? 0);
                     const committedAmt = Number(item.committed_amount || 0);
                     const realizedAmt = Number(item.realized_amount || 0);
-                    const sisaAmt = Math.max(0, approvedAmt - realizedAmt);
+                    const sisaAmt = Math.max(0, approvedAmt - committedAmt - realizedAmt);
                     const pct = approvedAmt > 0 ? Math.round((realizedAmt / approvedAmt) * 100) : 0;
 
                     let statusBadge = "rab-pill-green";
@@ -456,7 +495,7 @@ export default function RealisasiAnggaran() {
                           <span className="rab-cell-caption">{budgetReference(item.id)}</span>
                         </td>
                         <td>
-                          <span className="font-semibold text-slate-700">{item.department_name || "Operasional"}</span>
+                          <span className="font-semibold text-slate-700">{item.department_name || "Operasional & Umum"}</span>
                           <span className="rab-cell-caption">{formatBudgetMonth(item.period || new Date().toISOString())}</span>
                         </td>
                         <td><strong className="text-slate-800">{formatBudgetMoney(approvedAmt)}</strong></td>
@@ -469,9 +508,8 @@ export default function RealisasiAnggaran() {
                           </div>
                           <div className="rab-progress-track">
                             <div
-                              className={`rab-progress-bar ${
-                                pct > 95 ? "rab-progress-rose" : pct > 75 ? "rab-progress-amber" : "rab-progress-green"
-                              }`}
+                              className={`rab-progress-bar ${pct > 95 ? "rab-progress-rose" : pct > 75 ? "rab-progress-amber" : "rab-progress-green"
+                                }`}
                               style={{ width: `${Math.min(100, pct)}%` }}
                             />
                           </div>
@@ -485,15 +523,8 @@ export default function RealisasiAnggaran() {
                           <div className="flex items-center gap-1.5">
                             <button
                               className="rab-button rab-button-small rab-button-primary cursor-pointer"
-                              onClick={() => {
-                                setTargetBudgetForRealize(item);
-                                setFormRealize(prev => ({
-                                  ...prev,
-                                  budgetId: String(item.id),
-                                  deskripsi: `Realisasi ${item.title}`
-                                }));
-                                setShowRealizeModal(true);
-                              }}
+                              disabled={sisaAmt <= 0}
+                              onClick={() => openRealizeModalFor(item)}
                               title="Catat bukti transaksi pengeluaran baru untuk RAB ini"
                             >
                               + Realisasi
@@ -521,7 +552,7 @@ export default function RealisasiAnggaran() {
           <div className="rab-panel-header flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div>
               <h2>Arsip Beban Kas Riil Terverifikasi (Basis Realisasi)</h2>
-              <p>Rincian transaksi riil pembayaran kas yang membentuk angka realisasi di atas.</p>
+              <p>Rincian transaksi riil pembayaran kas dari database yang membentuk angka pengeluaran aktual.</p>
             </div>
             <button
               className="rab-button rab-button-small cursor-pointer"
@@ -545,17 +576,23 @@ export default function RealisasiAnggaran() {
                 </tr>
               </thead>
               <tbody>
-                {expenses.slice(0, 6).map((exp, i) => (
-                  <tr key={exp.id || i}>
-                    <td>{exp.tanggal}</td>
-                    <td><strong>{exp.deskripsi}</strong></td>
-                    <td><span className="rab-status bg-slate-100 text-slate-700">{exp.kategori || "Beban Operasional"}</span></td>
-                    <td>{exp.vendor || "Vendor LPK"}</td>
-                    <td><span className="font-mono text-xs">{exp.sumberDana || "Bank BCA"}</span></td>
-                    <td><strong className="text-slate-800">{formatRp(exp.nominal)}</strong></td>
-                    <td><span className="rab-status bg-emerald-100 text-emerald-700">Terbayar (Paid)</span></td>
+                {expenses.length === 0 ? (
+                  <tr>
+                    <td colSpan={7} className="rab-empty">Belum ada arsip pengeluaran terverifikasi di database.</td>
                   </tr>
-                ))}
+                ) : (
+                  expenses.slice(0, 8).map((exp, i) => (
+                    <tr key={exp.id || i}>
+                      <td>{exp.tanggal}</td>
+                      <td><strong>{exp.deskripsi}</strong></td>
+                      <td><span className="rab-status bg-slate-100 text-slate-700">{exp.kategori || "Beban Operasional"}</span></td>
+                      <td>{exp.vendor || "Vendor LPK"}</td>
+                      <td><span className="font-mono text-xs">{exp.sumberDana || "Bank BCA"}</span></td>
+                      <td><strong className="text-slate-800">{formatRp(exp.nominal)}</strong></td>
+                      <td><span className="rab-status bg-emerald-100 text-emerald-700">{exp.status || "Paid"}</span></td>
+                    </tr>
+                  ))
+                )}
               </tbody>
             </table>
           </div>
@@ -568,9 +605,9 @@ export default function RealisasiAnggaran() {
               <div className="rab-modal-heading">
                 <div>
                   <h2>Catat Realisasi Pengeluaran Kas</h2>
-                  <p>Mencatat bukti pembayaran riil terhadap pagu anggaran yang telah disetujui.</p>
+                  <p>Mencatat bukti pembayaran riil ke database terhadap pagu anggaran yang telah disetujui.</p>
                 </div>
-                <button onClick={() => setShowRealizeModal(false)}>
+                <button disabled={savingRealization} onClick={() => setShowRealizeModal(false)}>
                   <X size={20} />
                 </button>
               </div>
@@ -594,11 +631,14 @@ export default function RealisasiAnggaran() {
                       }}
                     >
                       <option value="">Pilih Pos Anggaran</option>
-                      {approvedBudgets.map(b => (
-                        <option key={b.id} value={b.id}>
-                          {budgetReference(b.id)} - {b.title} (Sisa Pagu: {formatRp(b.remaining_amount || (Number(b.approved_amount || b.total_amount) - Number(b.realized_amount || 0)))})
-                        </option>
-                      ))}
+                      {approvedBudgets.map(b => {
+                        const sisa = Number(b.remaining_amount ?? (Number(b.approved_amount ?? b.total_amount) - Number(b.committed_amount || 0) - Number(b.realized_amount || 0)));
+                        return (
+                          <option key={b.id} value={b.id}>
+                            {budgetReference(b.id)} - {b.title} (Sisa Pagu: {formatRp(Math.max(0, sisa))})
+                          </option>
+                        );
+                      })}
                     </select>
                   </label>
 
@@ -609,6 +649,7 @@ export default function RealisasiAnggaran() {
                         required
                         type="number"
                         min="1"
+                        step="0.01"
                         placeholder="Contoh: 1500000"
                         value={formRealize.nominal}
                         onChange={e => setFormRealize({ ...formRealize, nominal: e.target.value })}
@@ -630,10 +671,20 @@ export default function RealisasiAnggaran() {
                       Sumber Dana / Akun Kas *
                       <select
                         value={formRealize.sumberDana}
-                        onChange={e => setFormRealize({ ...formRealize, sumberDana: e.target.value })}
+                        onChange={e => {
+                          const chosen = bankOptions.find(o => o.value === e.target.value);
+                          setFormRealize({
+                            ...formRealize,
+                            sumberDana: e.target.value,
+                            bankAccountId: chosen ? Number(chosen.bankAccountId || 0) : 0
+                          });
+                        }}
                       >
-                        <option value="Bank BCA Operasional">Bank BCA Operasional (1832-918-428)</option>
-                        <option value="Petty Cash (Kasir)">Petty Cash (Kasir Tunai)</option>
+                        {bankOptions.map(opt => (
+                          <option key={opt.id} value={opt.value}>
+                            {opt.label}
+                          </option>
+                        ))}
                       </select>
                     </label>
                     <label>
@@ -658,28 +709,49 @@ export default function RealisasiAnggaran() {
                   </label>
 
                   <label>
-                    Bukti Nota / Struk Transfer (Opsional)
+                    Bukti Nota / Struk Transfer (JPG, PNG, WebP, PDF maks 8 MB — Opsional)
                     <input
                       type="file"
-                      accept="image/*,application/pdf"
+                      accept="image/jpeg,image/png,image/webp,application/pdf"
                       onChange={e => {
-                        const file = e.target.files?.[0];
-                        if (file) {
-                          const reader = new FileReader();
-                          reader.onload = () => setFormRealize(p => ({ ...p, buktiFoto: reader.result }));
-                          reader.readAsDataURL(file);
+                        const file = e.target.files?.[0] || null;
+                        if (file && file.size > 8 * 1024 * 1024) {
+                          Swal.fire("Ukuran Terlalu Besar", "File bukti maksimal 8 MB.", "warning");
+                          e.target.value = "";
+                          setProofFile(null);
+                          return;
                         }
+                        setProofFile(file);
                       }}
+                    />
+                  </label>
+
+                  <label>
+                    Link Dokumen Bukti (Opsional)
+                    <input
+                      type="url"
+                      placeholder="https://drive.google.com/..."
+                      value={formRealize.buktiLink}
+                      onChange={e => setFormRealize({ ...formRealize, buktiLink: e.target.value })}
                     />
                   </label>
                 </div>
 
                 <div className="rab-modal-footer">
-                  <button type="button" className="rab-button" onClick={() => setShowRealizeModal(false)}>
+                  <button
+                    type="button"
+                    disabled={savingRealization}
+                    className="rab-button"
+                    onClick={() => setShowRealizeModal(false)}
+                  >
                     Batal
                   </button>
-                  <button type="submit" className="rab-button rab-button-primary">
-                    Simpan & Realisasikan
+                  <button
+                    type="submit"
+                    disabled={savingRealization}
+                    className="rab-button rab-button-primary"
+                  >
+                    {savingRealization ? "Menyimpan…" : "Simpan & Realisasikan"}
                   </button>
                 </div>
               </form>
@@ -694,7 +766,7 @@ export default function RealisasiAnggaran() {
               <div className="rab-modal-heading">
                 <div>
                   <h2>Rincian Kebutuhan & Realisasi #{budgetReference(selectedBudgetForDetail.id)}</h2>
-                  <p>{selectedBudgetForDetail.title} ({selectedBudgetForDetail.department_name || "Operasional"})</p>
+                  <p>{selectedBudgetForDetail.title} ({selectedBudgetForDetail.department_name || "Operasional & Umum"})</p>
                 </div>
                 <button onClick={() => setSelectedBudgetForDetail(null)}>
                   <X size={20} />
@@ -704,7 +776,7 @@ export default function RealisasiAnggaran() {
               <div className="rab-detail-body">
                 <div className="rab-detail-total">
                   <span>Pagu Anggaran Disetujui</span>
-                  <strong className="text-slate-900">{formatBudgetMoney(selectedBudgetForDetail.approved_amount || selectedBudgetForDetail.total_amount)}</strong>
+                  <strong className="text-slate-900">{formatBudgetMoney(selectedBudgetForDetail.approved_amount ?? selectedBudgetForDetail.total_amount)}</strong>
                 </div>
                 <div className="rab-detail-total">
                   <span>Total Realisasi Aktual</span>
@@ -713,7 +785,14 @@ export default function RealisasiAnggaran() {
                 <div className="rab-detail-total">
                   <span>Sisa Saldo Pagu</span>
                   <strong className="text-emerald-700">
-                    {formatBudgetMoney(Math.max(0, Number(selectedBudgetForDetail.approved_amount || selectedBudgetForDetail.total_amount) - Number(selectedBudgetForDetail.realized_amount || 0)))}
+                    {formatBudgetMoney(
+                      Math.max(
+                        0,
+                        Number(selectedBudgetForDetail.approved_amount ?? selectedBudgetForDetail.total_amount) -
+                        Number(selectedBudgetForDetail.committed_amount || 0) -
+                        Number(selectedBudgetForDetail.realized_amount || 0)
+                      )
+                    )}
                   </strong>
                 </div>
 
@@ -751,14 +830,9 @@ export default function RealisasiAnggaran() {
                 <button
                   className="rab-button rab-button-primary"
                   onClick={() => {
-                    setTargetBudgetForRealize(selectedBudgetForDetail);
-                    setFormRealize(p => ({
-                      ...p,
-                      budgetId: String(selectedBudgetForDetail.id),
-                      deskripsi: `Realisasi ${selectedBudgetForDetail.title}`
-                    }));
+                    const target = selectedBudgetForDetail;
                     setSelectedBudgetForDetail(null);
-                    setShowRealizeModal(true);
+                    openRealizeModalFor(target);
                   }}
                 >
                   + Catat Realisasi untuk RAB Ini

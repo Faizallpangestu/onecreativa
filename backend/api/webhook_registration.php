@@ -166,7 +166,6 @@ try {
         'Seragam, ID Card & Suripa',
         'Sertifikat Kompetensi LPK',
         'Fasilitas Kelas & Asrama selama 7 bulan',
-        'Praktek & Kegiatan LPK (FMD, Kunjungan Matsuri, Bukber, Acara Kelulusan, dll) *kondisional',
         'Konsultasi Pendidikan/Pelatihan & Peluang Karir di Jepang (kapan pun selama Pelatihan)',
     ];
     $officialExcludes = [
@@ -195,16 +194,18 @@ try {
         $lokasi = trim($p['lokasiTinggal'] ?? '');
         $alamat = trim($p['alamat'] ?? ($kota . ($lokasi ? ', ' . $lokasi : ', Jawa Barat')));
         $batch = !empty($p['batch']) ? $p['batch'] : 'Batch 2';
+        $isKaigoTalang = (stripos($program, 'kaigo') !== false || stripos($program, 'talang') !== false);
         $metodeRaw = trim((string)($p['metodePembayaran'] ?? $p['metode_pembayaran'] ?? $p['tipe_pembayaran'] ?? $p['skema'] ?? 'Full Payment'));
-        $skema = (stripos($metodeRaw, 'cicil') !== false || stripos($metodeRaw, 'dp') !== false) ? 'cicilan' : 'full';
+        $skema = $isKaigoTalang ? 'full' : ((stripos($metodeRaw, 'cicil') !== false || stripos($metodeRaw, 'dp') !== false) ? 'cicilan' : 'full');
         $metodeLabel = $skema === 'cicilan' ? 'Cicilan' : 'Full Payment';
 
         // Biaya Program Resmi Creativa:
         // Intensif Offline Full Payment = Rp 12.000.000,00 (1x termin)
         // Intensif Offline Cicilan = Rp 15.000.000,00 (6x termin)
+        // Kaigo Dana Talang = Deposit Komitmen Rp 5.000.000,00 (wajib Full Payment, 100% refund saat terbang)
         $programAmount = ($skema === 'cicilan') ? 15000000.00 : 12000000.00;
-        if (stripos($program, 'kaigo') !== false || stripos($program, 'talang') !== false) {
-            $programAmount = 17760000.00;
+        if ($isKaigoTalang) {
+            $programAmount = 5000000.00;
         } elseif (stripos($program, 'sotsugyousei') !== false) {
             $programAmount = 7500000.00;
         } elseif (stripos($program, 'reguler') !== false) {
@@ -269,8 +270,12 @@ try {
 
         // Susun item & termin cicilan resmi sesuai program & metode pembayaran
         $lokasiLabel = trim((string)($kota ?: 'Cianjur'));
-        $itemTitle = "{$program} ({$metodeLabel})";
-        $itemSubtitle = "Biaya Pendidikan Bahasa Jepang dan Pelatihan Skill - {$lokasiLabel}";
+        $itemTitle = $isKaigoTalang
+            ? "Deposit Komitmen {$program} (Full Payment)"
+            : "{$program} ({$metodeLabel})";
+        $itemSubtitle = $isKaigoTalang
+            ? "Deposit Komitmen Program Kaigo Dana Talang (100% Refund saat Terbang ke Jepang) - {$lokasiLabel}"
+            : "Biaya Pendidikan Bahasa Jepang dan Pelatihan Skill - {$lokasiLabel}";
         $installments = [];
         if ($skema === 'cicilan') {
             if (abs($programAmount - 15000000.00) < 1 || abs($programAmount - 18000000.00) < 1 || $programAmount <= 0) {
@@ -302,11 +307,19 @@ try {
         } else {
             $installments[] = [
                 'id' => 1,
-                'deskripsi' => 'FULL PAYMENT',
-                'keterangan' => 'FULL PAYMENT',
+                'deskripsi' => $isKaigoTalang ? 'FULL PAYMENT (DEPOSIT KOMITMEN)' : 'FULL PAYMENT',
+                'keterangan' => $isKaigoTalang ? 'FULL PAYMENT (DEPOSIT KOMITMEN)' : 'FULL PAYMENT',
                 'jatuhTempo' => $baseDueDate,
                 'nominal' => (float)$programAmount,
             ];
+        }
+
+        $programIncludes = $officialIncludes;
+        if ($isKaigoTalang) {
+            $programIncludes = array_merge([
+                'Deposit Komitmen Rp 5.000.000 (Dikembalikan 100% utuh saat siswa terbang ke Jepang)',
+                'Skema Dana Talangan Pendidikan, Ujian, Dokumen CoE & Tiket Keberangkatan',
+            ], $officialIncludes);
         }
 
         $dueDate = $installments[0]['jatuhTempo'] ?? $baseDueDate;
@@ -326,7 +339,7 @@ try {
                 'jumlah' => (float)$programAmount,
             ]],
             'installments' => $installments,
-            'includes' => $officialIncludes,
+            'includes' => $programIncludes,
             'excludes' => $officialExcludes,
             'bank_name' => 'BCA',
             'account_number' => '1832-918-428',

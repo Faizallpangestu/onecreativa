@@ -17,7 +17,7 @@ function SidebarIcon({ children }) {
   );
 }
 
-export default function Sidebar({ isOpen, setIsOpen, appearance }) {
+export default function Sidebar({ isOpen, setIsOpen, appearance: _appearance }) {
   const navigate = useNavigate();
   const location = useLocation();
 
@@ -222,7 +222,7 @@ export default function Sidebar({ isOpen, setIsOpen, appearance }) {
         {
           label: "Penggajian Karyawan",
           path: "/salary",
-          hidden: !(isSuperAdmin || isFinance),
+          hidden: !(isAdmin || isFinance),
           icon: <SidebarIcon><rect x="2" y="5" width="20" height="14" rx="2" stroke="currentColor" strokeWidth="1.8" /><circle cx="12" cy="12" r="3" stroke="currentColor" strokeWidth="1.8" /></SidebarIcon>,
         },
         {
@@ -333,18 +333,18 @@ export default function Sidebar({ isOpen, setIsOpen, appearance }) {
         {
           label: "Dashboard Keuangan",
           path: "/dashboard-finance",
-          hidden: !(isSuperAdmin || isFinance),
+          hidden: !(isAdmin || isFinance),
           icon: <LayoutGrid className="h-5 w-5" strokeWidth={1.8} />,
         },
         {
           label: "Invoice Penagihan",
           path: "/invoice-penagihan",
-          hidden: !(isSuperAdmin || isFinance),
+          hidden: !(isAdmin || isFinance),
           icon: <FileText className="h-5 w-5" strokeWidth={1.8} />,
         },
         {
           label: "Income (Pemasukan)",
-          hidden: !(isSuperAdmin || isFinance),
+          hidden: !(isAdmin || isFinance),
           icon: <TrendingUp className="h-5 w-5" strokeWidth={1.8} />,
           subItems: [
             { label: "Transaksi Pemasukan", path: "/transaksi-pemasukan" },
@@ -353,7 +353,7 @@ export default function Sidebar({ isOpen, setIsOpen, appearance }) {
         },
         {
           label: "Expense (Pengeluaran)",
-          hidden: !(isSuperAdmin || isFinance),
+          hidden: !(isAdmin || isFinance),
           icon: <TrendingDown className="h-5 w-5" strokeWidth={1.8} />,
           subItems: [
             { label: "Transaksi Pengeluaran", path: "/transaksi-pengeluaran" },
@@ -364,7 +364,7 @@ export default function Sidebar({ isOpen, setIsOpen, appearance }) {
         },
         {
           label: "Accounting (Pembukuan)",
-          hidden: !(isSuperAdmin || isFinance),
+          hidden: !(isAdmin || isFinance),
           icon: <BookOpen className="h-5 w-5" strokeWidth={1.8} />,
           subItems: [
             { label: "Buku Transaksi", path: "/buku-transaksi" },
@@ -376,7 +376,7 @@ export default function Sidebar({ isOpen, setIsOpen, appearance }) {
         },
         {
           label: "Cash & Bank",
-          hidden: !(isSuperAdmin || isFinance),
+          hidden: !(isAdmin || isFinance),
           icon: <Landmark className="h-5 w-5" strokeWidth={1.8} />,
           subItems: [
             { label: "Rekening (BCA, Kas Tunai)", path: "/rekening" },
@@ -386,7 +386,7 @@ export default function Sidebar({ isOpen, setIsOpen, appearance }) {
         },
         {
           label: "Payroll (Penggajian)",
-          hidden: !(isSuperAdmin || isFinance),
+          hidden: !(isAdmin || isFinance),
           icon: <Users className="h-5 w-5" strokeWidth={1.8} />,
           subItems: [
             { label: "Penggajian Karyawan", path: "/salary" },
@@ -394,7 +394,7 @@ export default function Sidebar({ isOpen, setIsOpen, appearance }) {
         },
         {
           label: "Budget (Anggaran)",
-          hidden: !(isSuperAdmin || isFinance),
+          hidden: !(isAdmin || isFinance),
           icon: <Target className="h-5 w-5" strokeWidth={1.8} />,
           subItems: [
             { label: "Anggaran", path: "/anggaran" },
@@ -403,7 +403,7 @@ export default function Sidebar({ isOpen, setIsOpen, appearance }) {
         },
         {
           label: "Reports (Laporan)",
-          hidden: !(isSuperAdmin || isFinance),
+          hidden: !(isAdmin || isFinance),
           icon: <PieChart className="h-5 w-5" strokeWidth={1.8} />,
           subItems: [
             { label: "Profit & Loss (Laba Rugi)", path: "/profit" },
@@ -414,7 +414,7 @@ export default function Sidebar({ isOpen, setIsOpen, appearance }) {
         },
         {
           label: "Audit & Kontrol",
-          hidden: !(isSuperAdmin || isFinance),
+          hidden: !(isAdmin || isFinance),
           icon: <ShieldCheck className="h-5 w-5" strokeWidth={1.8} />,
           subItems: [
             { label: "Audit Trail Forensik", path: "/buku-transaksi" },

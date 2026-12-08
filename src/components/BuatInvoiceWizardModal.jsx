@@ -102,6 +102,10 @@ function normalizeProgramOption(rawProgram = "") {
 }
 
 function normalizePaymentScheme(rawScheme = "", rawProgram = "") {
+  const progLower = String(rawProgram || "").toLowerCase();
+  if (progLower.includes("kaigo") || progLower.includes("talang")) {
+    return "full";
+  }
   const combined = `${rawScheme || ""} ${rawProgram || ""}`.toLowerCase();
   if (combined.includes("cicil") || combined.includes("installment") || combined.includes("angsur")) {
     return "cicilan";
@@ -119,10 +123,10 @@ function buildInvoiceProgramPreset(programName, skema = "full", overrideTotal = 
   if (pLower.includes("kaigo") || pLower.includes("talang")) {
     return {
       program: "Kaigo Dana Talang",
-      durasi: "6 Bulan",
-      deskripsi: `Program Kaigo Dana Talang (${skemaLabel})`,
-      subdeskripsi: "Biaya Pendidikan, Pelatihan Kaigo & Fasilitas Dana Talang",
-      harga: customAmt > 0 ? customAmt : 17760000,
+      durasi: "7 Bulan",
+      deskripsi: "Deposit Komitmen Kaigo Dana Talang (Full Payment)",
+      subdeskripsi: "Deposit Komitmen Program Kaigo Dana Talang (100% Refund saat Terbang ke Jepang)",
+      harga: customAmt > 0 ? customAmt : 5000000,
     };
   }
   if (pLower.includes("matching")) {
@@ -263,7 +267,6 @@ const DEFAULT_INCLUSIONS_LIST = [
   "Seragam, ID Card & Suripa",
   "Sertifikat Kompetensi LPK",
   "Fasilitas Kelas & Asrama selama 7 bulan",
-  "Praktek & Kegiatan LPK (FMD, Kunjungan Matsuri, Bukber, Acara Kelulusan, dll) *kondisional",
   "Konsultasi Pendidikan/Pelatihan & Peluang Karir di Jepang (kapan pun selama Pelatihan)",
 ];
 
@@ -599,8 +602,17 @@ export default function BuatInvoiceWizardModal({ onClose, onSuccess, dataSiswa =
     selectedStudent?.totalBiaya,
   ]);
 
+  const isKaigoProgram = (prog = programInfo.program) => {
+    const p = String(prog || "").toLowerCase();
+    return p.includes("kaigo") || p.includes("talang");
+  };
+
   const handleProgramSelectChange = (newProgram) => {
-    const preset = buildInvoiceProgramPreset(newProgram, skemaPembayaran, 0);
+    const effectiveScheme = isKaigoProgram(newProgram) ? "full" : skemaPembayaran;
+    if (isKaigoProgram(newProgram)) {
+      setSkemaPembayaran("full");
+    }
+    const preset = buildInvoiceProgramPreset(newProgram, effectiveScheme, 0);
     setProgramInfo(prev => ({ ...prev, program: newProgram, durasi: preset.durasi }));
     setItems(prev => {
       if (prev.length === 0) {
@@ -617,12 +629,13 @@ export default function BuatInvoiceWizardModal({ onClose, onSuccess, dataSiswa =
   };
 
   const handleSchemeChange = (nextScheme) => {
-    setSkemaPembayaran(nextScheme);
-    const preset = buildInvoiceProgramPreset(programInfo.program, nextScheme, 0);
+    const effectiveScheme = isKaigoProgram() ? "full" : nextScheme;
+    setSkemaPembayaran(effectiveScheme);
+    const preset = buildInvoiceProgramPreset(programInfo.program, effectiveScheme, 0);
     setItems(prev => prev.map((it, idx) => {
       if (idx !== 0) return it;
       const curHarga = Number(it.harga || 0);
-      const isPresetPrice = [0, 5000000, 7500000, 15000000, 17760000, 18000000, 25000000].includes(curHarga);
+      const isPresetPrice = [0, 5000000, 7500000, 12000000, 15000000, 17760000, 18000000, 25000000].includes(curHarga);
       const nextHarga = isPresetPrice ? preset.harga : curHarga;
       return {
         ...it,
@@ -1310,7 +1323,11 @@ export default function BuatInvoiceWizardModal({ onClose, onSuccess, dataSiswa =
                         value={manualStudent.program}
                         onChange={e => {
                           const nextProgram = e.target.value;
-                          setManualStudent(prev => ({ ...prev, program: nextProgram }));
+                          setManualStudent(prev => ({
+                            ...prev,
+                            program: nextProgram,
+                            metodePembayaran: isKaigoProgram(nextProgram) ? "Full Payment" : prev.metodePembayaran,
+                          }));
                           handleProgramSelectChange(nextProgram);
                         }}
                         className="w-full p-2 bg-white rounded-lg border border-slate-200 font-semibold"
@@ -1325,16 +1342,19 @@ export default function BuatInvoiceWizardModal({ onClose, onSuccess, dataSiswa =
                     <div>
                       <label className="block text-slate-600 font-semibold mb-1">Metode Pembayaran</label>
                       <select
-                        value={manualStudent.metodePembayaran || "Full Payment"}
+                        value={isKaigoProgram(manualStudent.program) ? "Full Payment" : (manualStudent.metodePembayaran || "Full Payment")}
+                        disabled={isKaigoProgram(manualStudent.program)}
                         onChange={e => {
                           const nextPay = e.target.value;
                           setManualStudent(prev => ({ ...prev, metodePembayaran: nextPay }));
                           handleSchemeChange(nextPay.toLowerCase().includes("cicil") ? "cicilan" : "full");
                         }}
-                        className="w-full p-2 bg-white rounded-lg border border-slate-200 font-semibold"
+                        className="w-full p-2 bg-white rounded-lg border border-slate-200 font-semibold disabled:bg-blue-50/70 disabled:text-blue-900"
                       >
                         <option value="Full Payment">Full Payment</option>
-                        <option value="Cicilan">Cicilan</option>
+                        {!isKaigoProgram(manualStudent.program) && (
+                          <option value="Cicilan">Cicilan</option>
+                        )}
                       </select>
                     </div>
                     <div className="sm:col-span-2">
@@ -1545,11 +1565,12 @@ export default function BuatInvoiceWizardModal({ onClose, onSuccess, dataSiswa =
                           />
                           <span>Full Payment</span>
                         </label>
-                        <label className={`flex items-center gap-2 cursor-pointer ${skemaPembayaran === "cicilan" ? "font-bold text-slate-900" : "font-medium text-slate-700"}`}>
+                        <label className={`flex items-center gap-2 ${isKaigoProgram() ? "cursor-not-allowed opacity-50" : "cursor-pointer"} ${skemaPembayaran === "cicilan" ? "font-bold text-slate-900" : "font-medium text-slate-700"}`}>
                           <input
                             type="radio"
                             name="skema"
                             value="cicilan"
+                            disabled={isKaigoProgram()}
                             checked={skemaPembayaran === "cicilan"}
                             onChange={() => handleSchemeChange("cicilan")}
                             className="text-blue-600 focus:ring-blue-500"

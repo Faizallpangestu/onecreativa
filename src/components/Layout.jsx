@@ -83,95 +83,114 @@ export default function Layout({ children, hideMobileHeader = false, hideBottomN
           });
         }
       }
-    } catch (e) { }
+    } catch {
+      // Ignore background notification fetch error
+    }
 
-    // 2. Invoice Pembayaran Siswa Menunggu Verifikasi & Overdue
+    let storedUser = null;
+    try { storedUser = JSON.parse(localStorage.getItem("user") || "null"); } catch { storedUser = null; }
+    const rName = normalizeRole(storedUser?.role_name || storedUser?.role);
+
+    // 2. Invoice Pembayaran Siswa Menunggu Verifikasi & Overdue (hanya role finance/admin/mitra)
+    if (["finance", "finance_admin", "admin", "super_admin", "owner", "director", "direktur", "mitra", "mitra_telu"].includes(rName)) {
+      try {
+        const res = await fetch("/api/billing.php");
+        if (res.ok) {
+          const data = await res.json();
+          if (data.status === "success" && data.data) {
+            const payments = data.data.pembayaran || [];
+            const invoices = data.data.invoices || [];
+
+            // Pembayaran butuh verifikasi
+            const pending = payments.filter(p =>
+              p.statusVerif && (p.statusVerif.toLowerCase() === "menunggu" || p.statusVerif.toLowerCase() === "pending")
+            );
+            pending.slice(0, 10).forEach(p => {
+              notifs.push({
+                id: `pay-${p.id || p.noInv}`,
+                type: "payment",
+                category: "Verifikasi Pembayaran",
+                title: `Bukti Bayar Invoice #${p.noInv || p.id}`,
+                desc: `${p.customer || 'Siswa'} bayar ${formatRp(p.jumlah)} via ${p.metode || 'Transfer'} (Menunggu Verifikasi)`,
+                date: p.tglBayar || "",
+                link: "/invoice-penagihan",
+                color: "blue"
+              });
+            });
+
+            // Invoice Overdue
+            const overdue = invoices.filter(inv =>
+              inv.status && inv.status.toLowerCase() === "overdue"
+            );
+            overdue.slice(0, 5).forEach(inv => {
+              notifs.push({
+                id: `inv-${inv.id}`,
+                type: "invoice",
+                category: "Invoice Jatuh Tempo",
+                title: `Invoice #${inv.id} Overdue`,
+                desc: `${inv.customer || 'Siswa'} • Sisa: ${formatRp(inv.sisa || inv.total)}`,
+                date: inv.jatuhTempo ? `Jatuh tempo: ${inv.jatuhTempo}` : "",
+                link: "/invoice-penagihan",
+                color: "rose"
+              });
+            });
+          }
+        }
+      } catch {
+        // Ignore background notification fetch error
+      }
+    }
+
+    // 3. Pengajuan Anggaran (Database Server)
     try {
-      const res = await fetch("/api/billing.php");
-      if (res.ok) {
-        const data = await res.json();
-        if (data.status === "success" && data.data) {
-          const payments = data.data.pembayaran || [];
-          const invoices = data.data.invoices || [];
-
-          // Pembayaran butuh verifikasi
-          const pending = payments.filter(p =>
-            p.statusVerif && (p.statusVerif.toLowerCase() === "menunggu" || p.statusVerif.toLowerCase() === "pending")
-          );
-          pending.slice(0, 10).forEach(p => {
-            notifs.push({
-              id: `pay-${p.id || p.noInv}`,
-              type: "payment",
-              category: "Verifikasi Pembayaran",
-              title: `Bukti Bayar Invoice #${p.noInv || p.id}`,
-              desc: `${p.customer || 'Siswa'} bayar ${formatRp(p.jumlah)} via ${p.metode || 'Transfer'} (Menunggu Verifikasi)`,
-              date: p.tglBayar || "",
-              link: "/invoice-penagihan",
-              color: "blue"
+      if (["finance", "finance_admin", "admin", "super_admin", "owner", "director", "direktur"].includes(rName)) {
+        const bRes = await fetch("/api/budgets.php");
+        if (bRes.ok) {
+          const bData = await bRes.json();
+          if (bData.status === "success" && Array.isArray(bData.data)) {
+            const pendingAng = bData.data.filter(a =>
+              ["submitted", "under_review"].includes(a.status)
+            );
+            pendingAng.slice(0, 5).forEach(a => {
+              notifs.push({
+                id: `ang-${a.id}`,
+                type: "budget",
+                category: "Pengajuan Anggaran",
+                title: `RAB-${String(a.id).padStart(6, "0")}: ${a.title || 'Operasional'}`,
+                desc: `Nominal: ${formatRp(a.total_amount)} (Menunggu Approval)`,
+                date: (a.submitted_at || a.created_at || "").slice(0, 10),
+                link: `/anggaran?request=${a.id}`,
+                color: "indigo"
+              });
             });
-          });
-
-          // Invoice Overdue
-          const overdue = invoices.filter(inv =>
-            inv.status && inv.status.toLowerCase() === "overdue"
-          );
-          overdue.slice(0, 5).forEach(inv => {
-            notifs.push({
-              id: `inv-${inv.id}`,
-              type: "invoice",
-              category: "Invoice Jatuh Tempo",
-              title: `Invoice #${inv.id} Overdue`,
-              desc: `${inv.customer || 'Siswa'} • Sisa: ${formatRp(inv.sisa || inv.total)}`,
-              date: inv.jatuhTempo ? `Jatuh tempo: ${inv.jatuhTempo}` : "",
-              link: "/invoice-penagihan",
-              color: "rose"
-            });
-          });
+          }
         }
       }
-    } catch (e) { }
-
-    // 3. Pengajuan Anggaran
-    try {
-      const savedAnggaran = localStorage.getItem("finance_anggaran_data");
-      if (savedAnggaran) {
-        const list = JSON.parse(savedAnggaran);
-        if (Array.isArray(list)) {
-          const pendingAng = list.filter(a =>
-            a.status && (a.status.toLowerCase().includes("menunggu") || a.status.toLowerCase() === "pending")
-          );
-          pendingAng.slice(0, 5).forEach(a => {
-            notifs.push({
-              id: `ang-${a.id}`,
-              type: "budget",
-              category: "Pengajuan Anggaran",
-              title: `Pengajuan: ${a.kegiatan || a.kategori || a.judul || 'Operasional'}`,
-              desc: `Nominal: ${formatRp(a.nominal || a.total)} (Menunggu Approval)`,
-              date: a.tanggal || "",
-              link: "/anggaran",
-              color: "indigo"
-            });
-          });
-        }
-      }
-    } catch (e) { }
+    } catch {
+      // Ignore background notification fetch error
+    }
 
     setFinanceNotifications(notifs);
   };
 
   useEffect(() => {
-    loadFinanceNotifications();
+    const initialTimer = setTimeout(() => {
+      void loadFinanceNotifications();
+    }, 0);
     const interval = setInterval(loadFinanceNotifications, 30000);
     window.addEventListener("storage", loadFinanceNotifications);
     window.addEventListener("finance_bills_updated", loadFinanceNotifications);
     window.addEventListener("finance_invoice_updated", loadFinanceNotifications);
     window.addEventListener("finance_payment_updated", loadFinanceNotifications);
+    window.addEventListener("finance_budgets_updated", loadFinanceNotifications);
     return () => {
+      clearTimeout(initialTimer);
       clearInterval(interval);
       window.removeEventListener("storage", loadFinanceNotifications);
       window.removeEventListener("finance_bills_updated", loadFinanceNotifications);
       window.removeEventListener("finance_invoice_updated", loadFinanceNotifications);
       window.removeEventListener("finance_payment_updated", loadFinanceNotifications);
+      window.removeEventListener("finance_budgets_updated", loadFinanceNotifications);
     };
   }, []);
 
@@ -200,7 +219,7 @@ export default function Layout({ children, hideMobileHeader = false, hideBottomN
               full_name: actor.full_name || cleanName,
               role_name: actor.role || prev?.role_name || "karyawan",
             };
-            try { localStorage.setItem("user", JSON.stringify(updated)); } catch { }
+            try { localStorage.setItem("user", JSON.stringify(updated)); } catch { /* ignore */ }
             return updated;
           });
         }
@@ -353,10 +372,10 @@ export default function Layout({ children, hideMobileHeader = false, hideBottomN
                 className="p-3 hover:bg-slate-50 transition cursor-pointer flex gap-3 items-start group"
               >
                 <div className={`w-8 h-8 rounded-full flex items-center justify-center shrink-0 mt-0.5 ${item.color === 'rose' ? 'bg-rose-50 text-rose-600' :
-                    item.color === 'amber' ? 'bg-amber-50 text-amber-600' :
-                      item.color === 'blue' ? 'bg-blue-50 text-blue-600' :
-                        item.color === 'indigo' ? 'bg-indigo-50 text-indigo-600' :
-                          'bg-emerald-50 text-emerald-600'
+                  item.color === 'amber' ? 'bg-amber-50 text-amber-600' :
+                    item.color === 'blue' ? 'bg-blue-50 text-blue-600' :
+                      item.color === 'indigo' ? 'bg-indigo-50 text-indigo-600' :
+                        'bg-emerald-50 text-emerald-600'
                   }`}>
                   {item.type === 'bill' ? <AlertTriangle className="w-4 h-4" /> :
                     item.type === 'payment' ? <CreditCard className="w-4 h-4" /> :
@@ -367,10 +386,10 @@ export default function Layout({ children, hideMobileHeader = false, hideBottomN
                 <div className="flex-1 min-w-0">
                   <div className="flex items-center justify-between gap-2 mb-0.5">
                     <span className={`text-[9px] font-bold uppercase tracking-wider px-1.5 py-0.5 rounded ${item.color === 'rose' ? 'bg-rose-100/70 text-rose-700' :
-                        item.color === 'amber' ? 'bg-amber-100/70 text-amber-800' :
-                          item.color === 'blue' ? 'bg-blue-100/70 text-blue-700' :
-                            item.color === 'indigo' ? 'bg-indigo-100/70 text-indigo-700' :
-                              'bg-slate-100 text-slate-600'
+                      item.color === 'amber' ? 'bg-amber-100/70 text-amber-800' :
+                        item.color === 'blue' ? 'bg-blue-100/70 text-blue-700' :
+                          item.color === 'indigo' ? 'bg-indigo-100/70 text-indigo-700' :
+                            'bg-slate-100 text-slate-600'
                       }`}>
                       {item.category}
                     </span>
@@ -472,7 +491,7 @@ export default function Layout({ children, hideMobileHeader = false, hideBottomN
                   }[location.pathname] || getPageTitle() || "Dashboard")}
                 </h1>
                 <div className="text-xs text-slate-400 font-normal leading-tight mt-0.5">
-                  <span 
+                  <span
                     onClick={() => navigate(isSuperAdmin ? "/dashboard" : "/dashboard-finance")}
                     className="hover:text-blue-600 cursor-pointer transition-colors"
                   >
@@ -546,24 +565,24 @@ export default function Layout({ children, hideMobileHeader = false, hideBottomN
                   {(() => {
                     const photoName = user?.photo || user?.photo_url;
                     const intensifName = user?.foto_profil;
-                    const photoUrl = photoName && photoName !== "null" 
-                      ? `/api/upload_photo.php?view=photo&file=${encodeURIComponent(photoName)}` 
-                      : intensifName && intensifName !== "null" 
-                        ? `/uploads/intensif/${intensifName}` 
+                    const photoUrl = photoName && photoName !== "null"
+                      ? `/api/upload_photo.php?view=photo&file=${encodeURIComponent(photoName)}`
+                      : intensifName && intensifName !== "null"
+                        ? `/uploads/intensif/${intensifName}`
                         : null;
-                        
+
                     const rawName = user?.name || user?.full_name || "Administrator";
                     const cleanName = (rawName.toUpperCase().includes("PT. CREATIVA") || rawName.toUpperCase().includes("BRIDGING"))
                       ? (user?.full_name || "Muhammad Faizal")
                       : rawName;
                     const fallbackInitial = (cleanName[0] || "A").toUpperCase();
-                    
+
                     return (
                       <div className="relative w-9 h-9 rounded-full overflow-hidden border border-slate-200 bg-[#1a73e8] flex items-center justify-center text-white font-bold text-sm shadow-2xs shrink-0">
                         {photoUrl ? (
-                          <img 
-                            src={photoUrl} 
-                            alt="Profile" 
+                          <img
+                            src={photoUrl}
+                            alt="Profile"
                             className="w-full h-full object-cover"
                             onError={(e) => {
                               e.target.onerror = null;
@@ -582,13 +601,13 @@ export default function Layout({ children, hideMobileHeader = false, hideBottomN
                     const r = String(user?.role_name || user?.role || '').toLowerCase();
                     const roleLabel = (r === 'super_admin' || r === 'owner' || r === 'director' || r === 'direktur') ? 'Super Admin' :
                       r === 'admin' ? 'Administrator' :
-                      (r === 'hr' || r === 'hrd' || r === 'hr_admin') ? 'HRD' :
-                      r === 'ga' ? 'General Affair' :
-                      (r === 'finance' || r === 'finance_admin') ? 'Finance' :
-                      r === 'lpk' ? 'LPK Admin' :
-                      (r === 'sensei' || r === 'sensei_intensif') ? 'Sensei' :
-                      (r.startsWith('peserta_') || r === 'siswa') ? 'Siswa' :
-                      ((r === '' || r === 'employee' || r === 'karyawan') && user?.position ? user.position : (user?.role_name || 'Staff'));
+                        (r === 'hr' || r === 'hrd' || r === 'hr_admin') ? 'HRD' :
+                          r === 'ga' ? 'General Affair' :
+                            (r === 'finance' || r === 'finance_admin') ? 'Finance' :
+                              r === 'lpk' ? 'LPK Admin' :
+                                (r === 'sensei' || r === 'sensei_intensif') ? 'Sensei' :
+                                  (r.startsWith('peserta_') || r === 'siswa') ? 'Siswa' :
+                                    ((r === '' || r === 'employee' || r === 'karyawan') && user?.position ? user.position : (user?.role_name || 'Staff'));
 
                     const rawName = user?.name || user?.full_name || "Administrator";
                     const displayName = (rawName.toUpperCase().includes("PT. CREATIVA") || rawName.toUpperCase().includes("BRIDGING"))

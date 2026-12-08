@@ -21,7 +21,7 @@ function install_budget_schema(mysqli $db): void {
         updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
         INDEX idx_budget_period_status(period,status), INDEX idx_budget_submitted(submitted_at)
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci");
-    foreach (['attachment_key' => 'CHAR(32) NULL', 'attachment_name' => 'VARCHAR(255) NULL', 'attachment_link' => 'VARCHAR(2048) NULL'] as $name => $definition) {
+    foreach (['attachment_key' => 'CHAR(32) NULL', 'attachment_name' => 'VARCHAR(255) NULL', 'attachment_link' => 'VARCHAR(2048) NULL', 'department_name' => 'VARCHAR(150) NULL', 'requester_name' => 'VARCHAR(150) NULL'] as $name => $definition) {
         try {
             if (!$db->query("SHOW COLUMNS FROM budget_requests LIKE '$name'")->num_rows) {
                 $db->query("ALTER TABLE budget_requests ADD COLUMN $name $definition");

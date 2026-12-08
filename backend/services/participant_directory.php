@@ -1,7 +1,7 @@
 <?php
 require_once __DIR__.'/relationships.php';
 function participant_api(mysqli $db,string $table,string $folder):never{
- $a=ed_start($db);$method=$_SERVER['REQUEST_METHOD'];$admin=in_array($a['role'],['admin','super_admin','lpk'],true);$learner=$a['role']==='peserta_intensif'&&$table==='peserta_intensif';$teacher=$a['role']==='sensei'&&$table==='peserta_intensif';if(!$admin&&!$learner&&!$teacher)ac_fail('Akses profil peserta tidak diizinkan.',403);if(!ac_table($db,$table))ac_fail('Modul peserta belum dikonfigurasi.',503);
+ $a=ed_start($db);$method=$_SERVER['REQUEST_METHOD'];$admin=in_array($a['role'],['admin','super_admin','lpk','admin_lms','lms_admin','akademik','admin_akademik'],true);$learner=in_array($a['role'],['peserta_intensif','siswa'],true)&&$table==='peserta_intensif';$teacher=in_array($a['role'],['sensei','sensei_intensif'],true)&&$table==='peserta_intensif';if(!$admin&&!$learner&&!$teacher)ac_fail('Akses profil peserta tidak diizinkan.',403);if(!ac_table($db,$table))ac_fail('Modul peserta belum dikonfigurasi.',503);
  $columns=ac_rows($db,'SHOW COLUMNS FROM `'.$table.'`');$allowed=array_column($columns,'Field');$files=array_values(array_filter($allowed,fn($k)=>str_starts_with($k,'file_')||str_starts_with($k,'foto')||in_array($k,['sertifikat','dokumen','dokumen_hasil'],true)));
  if($method==='GET'){
   if($teacher){rs_ready($db);ed_respond(200,['status'=>'success','data'=>rs_roster($db,$a)]);}

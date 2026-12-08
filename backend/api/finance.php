@@ -258,6 +258,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $id = ac_id($input['id'] ?? null, 'ID transaksi');
             $row = ac_one($conn, 'SELECT * FROM finance_records WHERE id=?', [$id]);
             if (!$row) ac_fail('Transaksi tidak ditemukan.', 404);
+            if (!empty($row['budget_request_id']) || !empty($row['salary_request_id'])) {
+                ac_fail('Transaksi dari persetujuan RAB atau penggajian dikunci agar sesuai dengan riwayatnya.', 409);
+            }
 
             $type = in_array(strtolower($input['type'] ?? ''), ['income', 'expense'], true) ? strtolower($input['type']) : $row['type'];
             $kat = trim((string)($input['kategori'] ?? $input['category'] ?? $row['category']));
@@ -314,6 +317,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         // ── 3b. DELETE TRANSAKSI ──
         if ($action === 'delete') {
             $id = ac_id($input['id'] ?? null, 'ID transaksi');
+            $protected = ac_one($conn, 'SELECT budget_request_id, salary_request_id FROM finance_records WHERE id=?', [$id]);
+            if (!empty($protected['budget_request_id']) || !empty($protected['salary_request_id'])) {
+                ac_fail('Transaksi dari persetujuan RAB atau penggajian tidak dapat dihapus.', 409);
+            }
             ac_atomic($conn, function () use ($conn, $actor, $id) {
                 finance_reverse_existing_journal($conn, $actor, (int)$id);
                 ac_query($conn, 'DELETE FROM finance_records WHERE id=?', [$id]);
@@ -383,11 +390,32 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     }
 }
 
-// ── DELETE TRANSAKSI ──
+// ── PUT / DELETE TRANSAKSI ──
+if ($_SERVER['REQUEST_METHOD'] === 'PUT') {
+    try {
+        if (!ac_can($conn, $actor, 'prepare') && !ac_can($conn, $actor, 'configure')) ac_fail('Akses ditolak.', 403);
+        $id = ac_id($_GET['id'] ?? $_POST['id'] ?? null, 'ID transaksi');
+        $protected = ac_one($conn, 'SELECT * FROM finance_records WHERE id=?', [$id]);
+        if (!$protected) ac_fail('Transaksi tidak ditemukan.', 404);
+        if (!empty($protected['budget_request_id']) || !empty($protected['salary_request_id'])) {
+            ac_fail('Transaksi dari persetujuan RAB atau penggajian dikunci agar sesuai dengan riwayatnya.', 409);
+        }
+        ac_fail('Gunakan metode POST action=update untuk memperbarui transaksi.', 405);
+    } catch (AccountingException $e) {
+        http_response_code($e->getCode() ?: 422);
+        echo json_encode(['status' => 'error', 'message' => $e->getMessage()]);
+        exit;
+    }
+}
+
 if ($_SERVER['REQUEST_METHOD'] === 'DELETE' || (isset($_GET['action']) && $_GET['action'] === 'delete')) {
     try {
         if (!ac_can($conn, $actor, 'prepare') && !ac_can($conn, $actor, 'configure')) ac_fail('Akses ditolak.', 403);
         $id = ac_id($_GET['id'] ?? $_POST['id'] ?? null, 'ID transaksi');
+        $protected = ac_one($conn, 'SELECT * FROM finance_records WHERE id=?', [$id]);
+        if (!empty($protected['budget_request_id']) || !empty($protected['salary_request_id'])) {
+            ac_fail('Transaksi dari persetujuan RAB atau penggajian tidak dapat dihapus.', 409);
+        }
         ac_atomic($conn, function () use ($conn, $actor, $id) {
             finance_reverse_existing_journal($conn, $actor, (int)$id);
             ac_query($conn, 'DELETE FROM finance_records WHERE id=?', [$id]);

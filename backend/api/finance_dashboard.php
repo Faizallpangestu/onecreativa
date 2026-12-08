@@ -883,7 +883,7 @@ try {
                 SELECT b.id, b.title, b.approved_amount,
                        COALESCE((SELECT SUM(r.amount) FROM budget_realizations r WHERE r.budget_request_id=b.id AND r.status='recorded'),0) AS realized
                 FROM budget_requests b
-                WHERE b.status='approved' AND b.approved_amount > 0
+                WHERE b.status IN ('approved','partially_realized','fully_realized') AND b.approved_amount > 0
                   AND YEAR(b.period) = $year
             ");
             if ($budgetRes) {

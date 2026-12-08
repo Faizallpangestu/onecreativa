@@ -15,10 +15,11 @@ require_once __DIR__ . '/../services/rpa_automation.php';
 header('Content-Type: text/plain; charset=utf-8');
 $EXPECTED_SECRET = rpa_get_secret();
 
-$invoiceId = trim((string)($_GET['id'] ?? ''));
-$token     = trim((string)($_GET['token'] ?? ''));
-$apiKey    = trim((string)($_SERVER['HTTP_X_WEBHOOK_SECRET'] ?? $_GET['api_key'] ?? ''));
-$isPrint   = isset($_GET['print']) && $_GET['print'] === '1';
+$invoiceId     = trim((string)($_GET['id'] ?? ''));
+$token         = trim((string)($_GET['token'] ?? ''));
+$apiKey        = trim((string)($_SERVER['HTTP_X_WEBHOOK_SECRET'] ?? $_GET['api_key'] ?? ''));
+$isPrint       = isset($_GET['print']) && $_GET['print'] === '1';
+$isDownloadPdf = isset($_GET['download']) && strtolower(trim((string)$_GET['download'])) === 'pdf';
 
 if ($invoiceId === '') {
     http_response_code(400);
@@ -74,6 +75,22 @@ if (!$hasSecretAccess) {
         echo 'Token akses invoice tidak valid atau kedaluwarsa.';
         exit;
     }
+} elseif ($storedToken === '') {
+    $storedToken = rpa_ensure_invoice_token($conn, $invoiceId);
+}
+
+if ($isDownloadPdf) {
+    $forcePdf = isset($_GET['refresh']) && $_GET['refresh'] === '1';
+    $pdfPack = rpa_get_or_create_invoice_pdf($invoiceId, $storedToken, '', $forcePdf);
+    if ($pdfPack && !empty($pdfPack['bytes'])) {
+        header('Content-Type: application/pdf');
+        header('Content-Disposition: attachment; filename="' . $pdfPack['filename'] . '"');
+        header('Content-Length: ' . strlen($pdfPack['bytes']));
+        header('Cache-Control: no-store, no-cache, must-revalidate');
+        echo $pdfPack['bytes'];
+        exit;
+    }
+    $isPrint = true;
 }
 
 // Ambil total pembayaran terverifikasi jika ada
@@ -151,7 +168,6 @@ $includes = !empty($meta['includes']) && is_array($meta['includes']) ? $meta['in
     'Seragam, ID Card & Suripa',
     'Sertifikat Kompetensi LPK',
     'Fasilitas Kelas & Asrama selama 7 bulan',
-    'Praktek & Kegiatan LPK (FMD, Kunjungan Matsuri, Bukber, Acara Kelulusan, dll) *kondisional',
     'Konsultasi Pendidikan/Pelatihan & Peluang Karir di Jepang (kapan pun selama Pelatihan)',
 ];
 

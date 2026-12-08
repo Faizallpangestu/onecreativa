@@ -187,7 +187,7 @@ const LaporanAudit = lazy(() => import("./pages/ga/LaporanAudit"));
 const ApprovalPerpindahan = lazy(() => import("./pages/ga/ApprovalPerpindahan"));
 const Maintenance = lazy(() => import("./pages/ga/Maintenance"));
 
-const FINANCE_ROLES = ["finance", "finance_admin", "super_admin", "owner", "director", "direktur"];
+const FINANCE_ROLES = ["finance", "finance_admin", "admin", "super_admin", "owner", "director", "direktur"];
 const MITRA_ALLOWED_ROLES = [...FINANCE_ROLES, "mitra", "mitra_telu"];
 
 function App(props) {
@@ -202,7 +202,7 @@ function App(props) {
               <Route
                 path="/dashboard-siswa-intensif"
                 element={
-                  <ProtectedRoute allowedRoles={["peserta_intensif"]}>
+                  <ProtectedRoute allowedRoles={["peserta_intensif", "siswa"]}>
                     <DashboardSiswaIntensif />
                   </ProtectedRoute>
                 }
@@ -382,11 +382,11 @@ function App(props) {
               <Route path="/lms/latihan-kaiwa" element={<ProtectedRoute><LmsLatihanKaiwa /></ProtectedRoute>} />
               <Route path="/lms/kaiwa" element={<ProtectedRoute><LmsLatihanKaiwa /></ProtectedRoute>} />
               <Route path="/lms/kaiwa-ai" element={<ProtectedRoute><LmsLatihanKaiwa /></ProtectedRoute>} />
-              <Route path="/lms/instructor" element={<ProtectedRoute allowedRoles={["admin", "super_admin"]}><LmsInstructor /></ProtectedRoute>} />
+              <Route path="/lms/instructor" element={<ProtectedRoute allowedRoles={["admin", "super_admin", "admin_lms", "lms_admin", "akademik", "admin_akademik", "lpk", "sensei", "sensei_intensif"]}><LmsInstructor /></ProtectedRoute>} />
               <Route path="/lms/presence-code" element={<ProtectedRoute><PresenceCode /></ProtectedRoute>} />
               <Route path="/lms/pengumuman" element={<ProtectedRoute><LmsPengumuman /></ProtectedRoute>} />
-              <Route path="/lms/kalender-n5" element={<ProtectedRoute allowedRoles={["admin", "super_admin", "peserta_intensif"]}><LmsCalendar level="N5" /></ProtectedRoute>} />
-              <Route path="/lms/kalender-n4" element={<ProtectedRoute allowedRoles={["admin", "super_admin", "peserta_intensif"]}><LmsCalendar level="N4" /></ProtectedRoute>} />
+              <Route path="/lms/kalender-n5" element={<ProtectedRoute allowedRoles={["admin", "super_admin", "admin_lms", "lms_admin", "akademik", "admin_akademik", "lpk", "sensei", "sensei_intensif", "peserta_intensif", "siswa"]}><LmsCalendar level="N5" /></ProtectedRoute>} />
+              <Route path="/lms/kalender-n4" element={<ProtectedRoute allowedRoles={["admin", "super_admin", "admin_lms", "lms_admin", "akademik", "admin_akademik", "lpk", "sensei", "sensei_intensif", "peserta_intensif", "siswa"]}><LmsCalendar level="N4" /></ProtectedRoute>} />
             </Routes>
           </Suspense>
         </ErrorBoundary>

@@ -21,6 +21,32 @@ function session_actor(mysqli $db): ?array {
     $statement->execute();
     $actor = $statement->get_result()->fetch_assoc();
     $statement->close();
-    if ($actor) $actor['role'] = strtolower(trim($actor['role']));
+    if ($actor) {
+        $actor['role'] = strtolower(trim($actor['role']));
+        if (str_starts_with($actor['role'], 'peserta_')) {
+            $chk = $db->query("SHOW TABLES LIKE 'peserta_intensif'");
+            if ($chk && $chk->num_rows > 0) {
+                $st = $db->prepare("SELECT id AS student_id, nis, nama_lengkap, level, batch, foto_profil FROM peserta_intensif WHERE user_id=? LIMIT 1");
+                if ($st) {
+                    $st->bind_param('i', $id);
+                    $st->execute();
+                    $sp = $st->get_result()->fetch_assoc();
+                    $st->close();
+                    if ($sp) {
+                        $actor['student_id'] = (int)$sp['student_id'];
+                        $actor['nis'] = $sp['nis'];
+                        $actor['level'] = $sp['level'];
+                        $actor['batch'] = $sp['batch'];
+                        if (($actor['name'] === $actor['email'] || empty($actor['name'])) && !empty($sp['nama_lengkap'])) {
+                            $actor['name'] = $sp['nama_lengkap'];
+                        }
+                        if (empty($actor['photo']) && !empty($sp['foto_profil'])) {
+                            $actor['photo'] = $sp['foto_profil'];
+                        }
+                    }
+                }
+            }
+        }
+    }
     return $actor;
 }

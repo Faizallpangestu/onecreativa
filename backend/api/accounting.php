@@ -24,6 +24,10 @@ function ac_ensure_bank_transfers_table(mysqli $conn): void {
         amount DECIMAL(15,2) NOT NULL,
         admin_fee DECIMAL(15,2) NOT NULL DEFAULT 0,
         notes TEXT NULL,
+        attachment_key CHAR(32) NULL,
+        attachment_name VARCHAR(255) NULL,
+        attachment_mime VARCHAR(100) NULL,
+        attachment_link VARCHAR(2048) NULL,
         journal_entry_id BIGINT UNSIGNED NULL,
         created_by INT UNSIGNED NOT NULL,
         created_by_name VARCHAR(255) NULL,
@@ -31,6 +35,81 @@ function ac_ensure_bank_transfers_table(mysqli $conn): void {
         created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
         INDEX(transfer_date)
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4");
+
+    foreach ([
+        'attachment_key'  => 'CHAR(32) NULL',
+        'attachment_name' => 'VARCHAR(255) NULL',
+        'attachment_mime' => 'VARCHAR(100) NULL',
+        'attachment_link' => 'VARCHAR(2048) NULL',
+    ] as $col => $def) {
+        $chk = @mysqli_query($conn, "SHOW COLUMNS FROM bank_transfers LIKE '$col'");
+        if ($chk && mysqli_num_rows($chk) === 0) {
+            @mysqli_query($conn, "ALTER TABLE bank_transfers ADD COLUMN `$col` $def");
+        }
+    }
+}
+
+function ac_transfer_proof_dir(): string {
+    return defined('ACCOUNTING_PROOF_DIR') ? ACCOUNTING_PROOF_DIR : __DIR__ . '/../storage/transfer-proofs';
+}
+
+function ac_validate_transfer_link($rawLink): ?string {
+    $link = trim((string)($rawLink ?? ''));
+    if ($link === '') return null;
+    if (mb_strlen($link) > 2048) ac_fail('Link bukti maksimal 2048 karakter.');
+    $scheme = strtolower((string)(parse_url($link, PHP_URL_SCHEME) ?? ''));
+    if (!filter_var($link, FILTER_VALIDATE_URL) || !in_array($scheme, ['http', 'https'], true) || parse_url($link, PHP_URL_USER) !== null || parse_url($link, PHP_URL_PASS) !== null) {
+        ac_fail('Link bukti transfer harus berupa URL HTTP atau HTTPS yang valid.');
+    }
+    return $link;
+}
+
+function ac_store_transfer_proof(?array $upload): ?array {
+    if (!$upload || ($upload['error'] ?? UPLOAD_ERR_NO_FILE) === UPLOAD_ERR_NO_FILE) {
+        return null;
+    }
+    if (($upload['error'] ?? UPLOAD_ERR_OK) !== UPLOAD_ERR_OK) {
+        ac_fail('File bukti gagal diunggah. Pastikan ukuran file maksimal 8 MB.');
+    }
+    $tmp = $upload['tmp_name'] ?? '';
+    if (!is_uploaded_file($tmp)) {
+        ac_fail('File unggahan bukti transfer tidak valid.');
+    }
+    $size = filesize($tmp);
+    if ($size < 1 || $size > 8 * 1024 * 1024) {
+        ac_fail('Ukuran file bukti transfer harus antara 1 byte hingga 8 MB.');
+    }
+    $mime = (new finfo(FILEINFO_MIME_TYPE))->file($tmp);
+    $allowedMimes = ['image/jpeg', 'image/png', 'image/webp', 'application/pdf'];
+    if (!in_array($mime, $allowedMimes, true)) {
+        ac_fail('Format bukti transfer harus berupa Gambar (JPG, PNG, WebP) atau Dokumen PDF.');
+    }
+    if (str_starts_with($mime, 'image/')) {
+        $imgInfo = @getimagesize($tmp);
+        if (!$imgInfo || ($imgInfo['mime'] ?? '') !== $mime) {
+            ac_fail('File gambar bukti transfer rusak atau tidak valid.');
+        }
+    }
+    $dir = ac_transfer_proof_dir();
+    if (!is_dir($dir) && !mkdir($dir, 0750, true) && !is_dir($dir)) {
+        ac_fail('Penyimpanan bukti transfer tidak tersedia di server.', 500);
+    }
+    $rawName = basename(str_replace('\\', '/', (string)($upload['name'] ?? 'bukti-transfer')));
+    $cleanName = preg_replace('/[^\w.\- ()]/u', '_', $rawName) ?: 'bukti-transfer';
+    if (mb_strlen($cleanName) > 255) {
+        $cleanName = mb_substr($cleanName, -255);
+    }
+    $key = bin2hex(random_bytes(16));
+    $dest = $dir . '/' . $key . '.bin';
+    if (!move_uploaded_file($tmp, $dest)) {
+        ac_fail('Gagal menyimpan file bukti transfer ke server.', 500);
+    }
+    return [
+        'key'  => $key,
+        'name' => $cleanName,
+        'mime' => $mime,
+        'path' => $dest,
+    ];
 }
 
 try{
@@ -137,6 +216,22 @@ try{
         elseif($view==='source')$data=ac_source($conn,ac_text($_GET['source_type']??'','Sumber',40),ac_text((string)($_GET['id']??''),'ID sumber',100));
         elseif($view==='proof'){
             $t=ac_one($conn,'SELECT attachment_key,attachment_name FROM accounting_transactions WHERE id=?',[ac_id($_GET['id']??null)]);$key=$t['attachment_key']??'';if(!preg_match('/^[a-f0-9]{32}$/D',$key))ac_fail('Bukti tidak ditemukan.',404);$path=ac_proof_dir().'/'.$key.'.bin';if(!is_file($path))ac_fail('Bukti tidak ditemukan.',404);header('Content-Type: '.(new finfo(FILEINFO_MIME_TYPE))->file($path));header('X-Content-Type-Options: nosniff');header('Content-Disposition: inline; filename="proof"');readfile($path);exit;
+        }elseif($view==='transfer_proof'){
+            ac_ensure_bank_transfers_table($conn);
+            $trf = ac_one($conn, 'SELECT attachment_key, attachment_name, attachment_mime FROM bank_transfers WHERE id=?', [ac_id($_GET['id'] ?? null, 'ID transfer')]);
+            $key = $trf['attachment_key'] ?? '';
+            if (!$trf || !preg_match('/^[a-f0-9]{32}$/D', $key)) ac_fail('Bukti transfer tidak ditemukan.', 404);
+            $path = ac_transfer_proof_dir() . '/' . $key . '.bin';
+            if (!is_file($path)) ac_fail('File bukti transfer tidak ditemukan di server.', 404);
+            $mime = (new finfo(FILEINFO_MIME_TYPE))->file($path) ?: ($trf['attachment_mime'] ?: 'application/octet-stream');
+            $safeName = str_replace(['"', "\r", "\n"], '', (string)($trf['attachment_name'] ?: ('bukti-transfer-' . (int)$_GET['id'])));
+            $disposition = !empty($_GET['download']) ? 'attachment' : 'inline';
+            header('Content-Type: ' . $mime);
+            header('X-Content-Type-Options: nosniff');
+            header('Content-Length: ' . filesize($path));
+            header('Content-Disposition: ' . $disposition . '; filename="' . $safeName . '"');
+            readfile($path);
+            exit;
         }elseif($view==='export'){
             $data=ac_ledger($conn,$_GET,true);header('Content-Type: text/csv; charset=utf-8');header('Content-Disposition: attachment; filename="buku-transaksi.csv"');$output=fopen('php://output','w');fwrite($output,"\xEF\xBB\xBF");$columns=['ledger_id','number','transaction_date','type','classification','source_type','source_id','source_number','category','account_code','account_name','department_name','batch','student_id','vendor_id','party_name','description','incoming_amount','outgoing_amount','amount','currency','cash_account_name','approval_status','payment_status','journal_status','created_by','created_by_name','approved_by_name','journal_entry_id','needs_review'];fputcsv($output,$columns);
             foreach($data['rows']as $row){$values=[];foreach($columns as $c){$v=(string)($row[$c]??'');if(!in_array($c,['amount','incoming_amount','outgoing_amount'],true)&&preg_match('/^[=+@\-\t\r]/',$v))$v="'".$v;$values[]=$v;}fputcsv($output,$values);}fclose($output);exit;
@@ -176,7 +271,9 @@ try{
         else ac_fail('View tidak dikenal.',400);
     }elseif($_SERVER['REQUEST_METHOD']==='POST'){
         if(!$csrf||!hash_equals($csrf,$_SERVER['HTTP_X_CSRF_TOKEN']??''))ac_fail('Token sesi tidak valid. Muat ulang halaman.',403);session_write_close();
-        $multipart=str_contains($_SERVER['CONTENT_TYPE']??'','multipart/form-data');$body=json_decode($multipart?($_POST['payload']??''):file_get_contents('php://input'),true,512,JSON_THROW_ON_ERROR);if(!is_array($body)||array_is_list($body))ac_fail('Payload harus object.',400);
+        $multipart=str_contains($_SERVER['CONTENT_TYPE']??'','multipart/form-data');
+        if($multipart && !isset($_POST['payload']))ac_fail('Unggahan terlalu besar atau format tidak valid (maksimal 8 MB).',413);
+        $body=json_decode($multipart?($_POST['payload']??''):file_get_contents('php://input'),true,512,JSON_THROW_ON_ERROR);if(!is_array($body)||array_is_list($body))ac_fail('Payload harus object.',400);
         $action=$body['action']??'';
         if(in_array($action,['create','update'],true))$data=ac_transaction_create($conn,$actor,$body,$_FILES['proof']??null);
         elseif($action==='bank_transfer'){
@@ -202,103 +299,178 @@ try{
             if (mb_strlen($notes) > 1000) ac_fail('Catatan transfer maksimal 1000 karakter.');
             if ($notes === '') $notes = 'Transfer pemindahan dana internal';
 
-            $data = ac_atomic($conn, function() use ($conn, $actor, $fromBankId, $toBankId, $amountNum, $feeNum, $totalNum, $amountStr, $feeStr, $totalStr, $date, $notes) {
-                $fromBank = ac_one($conn, "SELECT b.*, a.is_active AS acc_active, a.is_detail AS acc_detail FROM cash_bank_accounts b JOIN accounts a ON a.id=b.account_id WHERE b.id=? FOR UPDATE", [$fromBankId]);
-                $toBank   = ac_one($conn, "SELECT b.*, a.is_active AS acc_active, a.is_detail AS acc_detail FROM cash_bank_accounts b JOIN accounts a ON a.id=b.account_id WHERE b.id=? FOR UPDATE", [$toBankId]);
-                if (!$fromBank || !(int)$fromBank['is_active']) ac_fail('Rekening asal tidak ditemukan atau nonaktif.', 404);
-                if (!$toBank || !(int)$toBank['is_active']) ac_fail('Rekening tujuan tidak ditemukan atau nonaktif.', 404);
+            $proofLink   = ac_validate_transfer_link($body['attachment_link'] ?? '');
+            $storedProof = ac_store_transfer_proof($_FILES['proof'] ?? $_FILES['attachment'] ?? null);
 
-                $periodMonth = substr($date, 0, 7);
-                ac_query($conn, "INSERT IGNORE INTO accounting_periods (month, status) VALUES (?, 'open')", [$periodMonth]);
-                $periodRow = ac_one($conn, "SELECT status FROM accounting_periods WHERE month=?", [$periodMonth]);
-                if (($periodRow['status'] ?? 'open') !== 'open') ac_fail('Periode akuntansi untuk tanggal transfer ini sudah ditutup.', 409);
+            try {
+                $data = ac_atomic($conn, function() use ($conn, $actor, $fromBankId, $toBankId, $amountNum, $feeNum, $totalNum, $amountStr, $feeStr, $totalStr, $date, $notes, $storedProof, $proofLink) {
+                    $fromBank = ac_one($conn, "SELECT b.*, a.is_active AS acc_active, a.is_detail AS acc_detail FROM cash_bank_accounts b JOIN accounts a ON a.id=b.account_id WHERE b.id=? FOR UPDATE", [$fromBankId]);
+                    $toBank   = ac_one($conn, "SELECT b.*, a.is_active AS acc_active, a.is_detail AS acc_detail FROM cash_bank_accounts b JOIN accounts a ON a.id=b.account_id WHERE b.id=? FOR UPDATE", [$toBankId]);
+                    if (!$fromBank || !(int)$fromBank['is_active']) ac_fail('Rekening asal tidak ditemukan atau nonaktif.', 404);
+                    if (!$toBank || !(int)$toBank['is_active']) ac_fail('Rekening tujuan tidak ditemukan atau nonaktif.', 404);
 
-                $balRow = ac_one($conn, "SELECT COALESCE(SUM(jl.debit - jl.credit), 0) AS balance FROM journal_lines jl JOIN journal_entries je ON je.id=jl.journal_entry_id WHERE jl.account_id=? AND je.status='posted'", [(int)$fromBank['account_id']]);
-                $currentBal = (float)($balRow['balance'] ?? 0);
-                if ($currentBal + 0.001 < $totalNum) {
-                    ac_fail("Saldo pada rekening {$fromBank['name']} tidak mencukupi! Saldo tersedia: Rp " . number_format($currentBal, 0, ',', '.') . ", dibutuhkan: Rp " . number_format($totalNum, 0, ',', '.'), 409);
-                }
+                    $periodMonth = substr($date, 0, 7);
+                    ac_query($conn, "INSERT IGNORE INTO accounting_periods (month, status) VALUES (?, 'open')", [$periodMonth]);
+                    $periodRow = ac_one($conn, "SELECT status FROM accounting_periods WHERE month=?", [$periodMonth]);
+                    if (($periodRow['status'] ?? 'open') !== 'open') ac_fail('Periode akuntansi untuk tanggal transfer ini sudah ditutup.', 409);
 
-                if (!(int)$fromBank['acc_active'] || !(int)$fromBank['acc_detail']) {
-                    ac_query($conn, "UPDATE accounts SET is_active=1, is_detail=1 WHERE id=?", [(int)$fromBank['account_id']]);
-                }
-                if (!(int)$toBank['acc_active'] || !(int)$toBank['acc_detail']) {
-                    ac_query($conn, "UPDATE accounts SET is_active=1, is_detail=1 WHERE id=?", [(int)$toBank['account_id']]);
-                }
-
-                $lines = [
-                    [
-                        'account_id' => (int)$toBank['account_id'],
-                        'debit' => $amountStr,
-                        'credit' => '0.00',
-                        'cash_flow_class' => 'transfer',
-                        'party_name' => $toBank['name'],
-                    ],
-                ];
-
-                if ($feeNum > 0) {
-                    $feeAcc = ac_one($conn, "SELECT id, is_detail, is_active FROM accounts WHERE (code='5210' OR LOWER(name) LIKE '%administrasi bank%' OR LOWER(name) LIKE '%admin bank%') AND account_group=5 ORDER BY code LIMIT 1");
-                    if (!$feeAcc) {
-                        $feeAcc = ac_one($conn, "SELECT id, is_detail, is_active FROM accounts WHERE code='5200' LIMIT 1");
+                    $balRow = ac_one($conn, "SELECT COALESCE(SUM(jl.debit - jl.credit), 0) AS balance FROM journal_lines jl JOIN journal_entries je ON je.id=jl.journal_entry_id WHERE jl.account_id=? AND je.status='posted'", [(int)$fromBank['account_id']]);
+                    $currentBal = (float)($balRow['balance'] ?? 0);
+                    if ($currentBal + 0.001 < $totalNum) {
+                        ac_fail("Saldo pada rekening {$fromBank['name']} tidak mencukupi! Saldo tersedia: Rp " . number_format($currentBal, 0, ',', '.') . ", dibutuhkan: Rp " . number_format($totalNum, 0, ',', '.'), 409);
                     }
-                    if (!$feeAcc) {
-                        $maxExpRow = ac_one($conn, "SELECT MAX(code) AS max_code FROM accounts WHERE code LIKE '5%' AND LENGTH(code)=4");
-                        $nextExpCode = (!empty($maxExpRow['max_code']) && (int)$maxExpRow['max_code'] >= 5200) ? (string)((int)$maxExpRow['max_code'] + 1) : '5210';
-                        ac_query($conn, "INSERT INTO accounts (code, name, account_group, normal_balance, is_detail, is_active, report_class) VALUES (?, 'Biaya Administrasi Bank', 5, 'debit', 1, 1, 'operating_expense')", [$nextExpCode]);
-                        $feeAccId = (int)$conn->insert_id;
-                    } else {
-                        $feeAccId = (int)$feeAcc['id'];
-                        if (!(int)$feeAcc['is_detail'] || !(int)$feeAcc['is_active']) {
-                            ac_query($conn, "UPDATE accounts SET is_detail=1, is_active=1 WHERE id=?", [$feeAccId]);
+
+                    if (!(int)$fromBank['acc_active'] || !(int)$fromBank['acc_detail']) {
+                        ac_query($conn, "UPDATE accounts SET is_active=1, is_detail=1 WHERE id=?", [(int)$fromBank['account_id']]);
+                    }
+                    if (!(int)$toBank['acc_active'] || !(int)$toBank['acc_detail']) {
+                        ac_query($conn, "UPDATE accounts SET is_active=1, is_detail=1 WHERE id=?", [(int)$toBank['account_id']]);
+                    }
+
+                    $lines = [
+                        [
+                            'account_id' => (int)$toBank['account_id'],
+                            'debit' => $amountStr,
+                            'credit' => '0.00',
+                            'cash_flow_class' => 'transfer',
+                            'party_name' => $toBank['name'],
+                        ],
+                    ];
+
+                    if ($feeNum > 0) {
+                        $feeAcc = ac_one($conn, "SELECT id, is_detail, is_active FROM accounts WHERE (code='5210' OR LOWER(name) LIKE '%administrasi bank%' OR LOWER(name) LIKE '%admin bank%') AND account_group=5 ORDER BY code LIMIT 1");
+                        if (!$feeAcc) {
+                            $feeAcc = ac_one($conn, "SELECT id, is_detail, is_active FROM accounts WHERE code='5200' LIMIT 1");
                         }
+                        if (!$feeAcc) {
+                            $maxExpRow = ac_one($conn, "SELECT MAX(code) AS max_code FROM accounts WHERE code LIKE '5%' AND LENGTH(code)=4");
+                            $nextExpCode = (!empty($maxExpRow['max_code']) && (int)$maxExpRow['max_code'] >= 5200) ? (string)((int)$maxExpRow['max_code'] + 1) : '5210';
+                            ac_query($conn, "INSERT INTO accounts (code, name, account_group, normal_balance, is_detail, is_active, report_class) VALUES (?, 'Biaya Administrasi Bank', 5, 'debit', 1, 1, 'operating_expense')", [$nextExpCode]);
+                            $feeAccId = (int)$conn->insert_id;
+                        } else {
+                            $feeAccId = (int)$feeAcc['id'];
+                            if (!(int)$feeAcc['is_detail'] || !(int)$feeAcc['is_active']) {
+                                ac_query($conn, "UPDATE accounts SET is_detail=1, is_active=1 WHERE id=?", [$feeAccId]);
+                            }
+                        }
+                        $lines[] = [
+                            'account_id' => $feeAccId,
+                            'debit' => $feeStr,
+                            'credit' => '0.00',
+                            'cash_flow_class' => 'operating',
+                            'party_name' => $fromBank['name'],
+                        ];
                     }
+
                     $lines[] = [
-                        'account_id' => $feeAccId,
-                        'debit' => $feeStr,
-                        'credit' => '0.00',
-                        'cash_flow_class' => 'operating',
+                        'account_id' => (int)$fromBank['account_id'],
+                        'debit' => '0.00',
+                        'credit' => $totalStr,
+                        'cash_flow_class' => 'transfer',
                         'party_name' => $fromBank['name'],
                     ];
+
+                    $tempRef = 'TRF-' . date('Y', strtotime($date)) . '-TMP-' . bin2hex(random_bytes(4));
+                    $actorId = (int)($actor['id'] ?? 1);
+                    $actorName = (string)($actor['name'] ?? $actor['full_name'] ?? $actor['email'] ?? 'Finance');
+
+                    ac_query($conn, "INSERT INTO bank_transfers (transfer_number, transfer_date, from_bank_id, to_bank_id, from_account_id, to_account_id, from_name, to_name, amount, admin_fee, notes, attachment_key, attachment_name, attachment_mime, attachment_link, created_by, created_by_name, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Selesai')",
+                        [
+                            $tempRef, $date, $fromBankId, $toBankId, (int)$fromBank['account_id'], (int)$toBank['account_id'],
+                            $fromBank['name'], $toBank['name'], $amountStr, $feeStr, $notes,
+                            $storedProof['key'] ?? null, $storedProof['name'] ?? null, $storedProof['mime'] ?? null, $proofLink,
+                            $actorId, $actorName
+                        ]);
+                    $transferId = (int)$conn->insert_id;
+                    $trfNumber = 'TRF-' . date('Y', strtotime($date)) . '-' . str_pad((string)$transferId, 5, '0', STR_PAD_LEFT);
+
+                    $desc = "Transfer Dana Internal: {$fromBank['name']} -> {$toBank['name']} ($notes)";
+                    $journal = ac_post($conn, $actor, $date, 'bank_transfer', (string)$transferId, 'posted', $desc, $lines);
+                    $journalId = (int)$journal['id'];
+
+                    ac_query($conn, "UPDATE bank_transfers SET transfer_number=?, journal_entry_id=? WHERE id=?", [$trfNumber, $journalId, $transferId]);
+                    ac_audit($conn, $actor, 'bank_transfer', (string)$transferId, 'transferred', [
+                        'transfer_number' => $trfNumber,
+                        'from_bank' => $fromBank['name'],
+                        'to_bank' => $toBank['name'],
+                        'amount' => $amountStr,
+                        'admin_fee' => $feeStr,
+                        'journal_entry_id' => $journalId,
+                        'attachment_name' => $storedProof['name'] ?? null,
+                        'attachment_link' => $proofLink,
+                    ]);
+
+                    $savedTransfer = ac_one($conn, "SELECT * FROM bank_transfers WHERE id=?", [$transferId]);
+                    return [
+                        'transfer' => $savedTransfer,
+                        'journal_entry_id' => $journalId,
+                        'from_new_balance' => round($currentBal - $totalNum, 2),
+                    ];
+                });
+            } catch (Throwable $trfErr) {
+                if ($storedProof && is_file($storedProof['path'])) {
+                    @unlink($storedProof['path']);
                 }
+                throw $trfErr;
+            }
+        }
+        elseif($action==='attach_transfer_proof'){
+            if(!ac_can($conn,$actor,'prepare') && !ac_can($conn,$actor,'post') && !ac_can($conn,$actor,'configure')) {
+                ac_fail('Anda tidak berhak mengubah bukti transfer dana.', 403);
+            }
+            ac_ensure_bank_transfers_table($conn);
+            $trfId = ac_id($body['id'] ?? null, 'ID transfer');
+            $removeFile = !empty($body['remove_file']);
+            $hasLinkField = array_key_exists('attachment_link', $body);
+            $proofLink = $hasLinkField ? ac_validate_transfer_link($body['attachment_link']) : null;
+            $storedProof = ac_store_transfer_proof($_FILES['proof'] ?? $_FILES['attachment'] ?? null);
 
-                $lines[] = [
-                    'account_id' => (int)$fromBank['account_id'],
-                    'debit' => '0.00',
-                    'credit' => $totalStr,
-                    'cash_flow_class' => 'transfer',
-                    'party_name' => $fromBank['name'],
-                ];
+            if (!$storedProof && !$removeFile && !$hasLinkField) {
+                ac_fail('Pilih file bukti atau masukkan link dokumen terlebih dahulu.');
+            }
 
-                $tempRef = 'TRF-' . date('Y', strtotime($date)) . '-TMP-' . bin2hex(random_bytes(4));
-                $actorId = (int)($actor['id'] ?? 1);
-                $actorName = (string)($actor['name'] ?? $actor['full_name'] ?? $actor['email'] ?? 'Finance');
+            $oldKeyToDelete = null;
+            try {
+                $data = ac_atomic($conn, function() use ($conn, $actor, $trfId, $storedProof, $removeFile, $hasLinkField, $proofLink, &$oldKeyToDelete) {
+                    $trf = ac_one($conn, "SELECT * FROM bank_transfers WHERE id=? FOR UPDATE", [$trfId]);
+                    if (!$trf) ac_fail('Catatan transfer tidak ditemukan.', 404);
 
-                ac_query($conn, "INSERT INTO bank_transfers (transfer_number, transfer_date, from_bank_id, to_bank_id, from_account_id, to_account_id, from_name, to_name, amount, admin_fee, notes, created_by, created_by_name, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Selesai')",
-                    [$tempRef, $date, $fromBankId, $toBankId, (int)$fromBank['account_id'], (int)$toBank['account_id'], $fromBank['name'], $toBank['name'], $amountStr, $feeStr, $notes, $actorId, $actorName]);
-                $transferId = (int)$conn->insert_id;
-                $trfNumber = 'TRF-' . date('Y', strtotime($date)) . '-' . str_pad((string)$transferId, 5, '0', STR_PAD_LEFT);
+                    $nextKey  = $trf['attachment_key'];
+                    $nextName = $trf['attachment_name'];
+                    $nextMime = $trf['attachment_mime'];
+                    $nextLink = $hasLinkField ? $proofLink : $trf['attachment_link'];
 
-                $desc = "Transfer Dana Internal: {$fromBank['name']} -> {$toBank['name']} ($notes)";
-                $journal = ac_post($conn, $actor, $date, 'bank_transfer', (string)$transferId, 'posted', $desc, $lines);
-                $journalId = (int)$journal['id'];
+                    if ($storedProof) {
+                        if (!empty($trf['attachment_key'])) $oldKeyToDelete = $trf['attachment_key'];
+                        $nextKey  = $storedProof['key'];
+                        $nextName = $storedProof['name'];
+                        $nextMime = $storedProof['mime'];
+                    } elseif ($removeFile) {
+                        if (!empty($trf['attachment_key'])) $oldKeyToDelete = $trf['attachment_key'];
+                        $nextKey  = null;
+                        $nextName = null;
+                        $nextMime = null;
+                    }
 
-                ac_query($conn, "UPDATE bank_transfers SET transfer_number=?, journal_entry_id=? WHERE id=?", [$trfNumber, $journalId, $transferId]);
-                ac_audit($conn, $actor, 'bank_transfer', (string)$transferId, 'transferred', [
-                    'transfer_number' => $trfNumber,
-                    'from_bank' => $fromBank['name'],
-                    'to_bank' => $toBank['name'],
-                    'amount' => $amountStr,
-                    'admin_fee' => $feeStr,
-                    'journal_entry_id' => $journalId,
-                ]);
-
-                $savedTransfer = ac_one($conn, "SELECT * FROM bank_transfers WHERE id=?", [$transferId]);
-                return [
-                    'transfer' => $savedTransfer,
-                    'journal_entry_id' => $journalId,
-                    'from_new_balance' => round($currentBal - $totalNum, 2),
-                ];
-            });
+                    ac_query($conn, "UPDATE bank_transfers SET attachment_key=?, attachment_name=?, attachment_mime=?, attachment_link=? WHERE id=?",
+                        [$nextKey, $nextName, $nextMime, $nextLink, $trfId]);
+                    ac_audit($conn, $actor, 'bank_transfer', (string)$trfId, 'proof_updated', [
+                        'transfer_number' => $trf['transfer_number'],
+                        'attachment_name' => $nextName,
+                        'attachment_link' => $nextLink,
+                    ]);
+                    return ['transfer' => ac_one($conn, "SELECT * FROM bank_transfers WHERE id=?", [$trfId])];
+                });
+                if ($oldKeyToDelete && preg_match('/^[a-f0-9]{32}$/D', $oldKeyToDelete)) {
+                    $oldPath = ac_transfer_proof_dir() . '/' . $oldKeyToDelete . '.bin';
+                    if (is_file($oldPath)) @unlink($oldPath);
+                }
+            } catch (Throwable $proofErr) {
+                if ($storedProof && is_file($storedProof['path'])) {
+                    @unlink($storedProof['path']);
+                }
+                throw $proofErr;
+            }
         }
         elseif($action==='delete_bank_transfer'){
             if(!ac_can($conn,$actor,'post') && !ac_can($conn,$actor,'configure') && !ac_can($conn,$actor,'prepare')) {
@@ -306,9 +478,11 @@ try{
             }
             ac_ensure_bank_transfers_table($conn);
             $trfId = ac_id($body['id'] ?? null, 'ID transfer');
-            $data = ac_atomic($conn, function() use ($conn, $actor, $trfId) {
+            $oldKeyToDelete = null;
+            $data = ac_atomic($conn, function() use ($conn, $actor, $trfId, &$oldKeyToDelete) {
                 $trf = ac_one($conn, "SELECT * FROM bank_transfers WHERE id=? FOR UPDATE", [$trfId]);
                 if (!$trf) ac_fail('Catatan transfer tidak ditemukan.', 404);
+                $oldKeyToDelete = $trf['attachment_key'] ?? null;
                 if (!empty($trf['journal_entry_id'])) {
                     $jId = (int)$trf['journal_entry_id'];
                     $existingRev = ac_one($conn, "SELECT id FROM journal_entries WHERE reversal_of=?", [$jId]);
@@ -326,6 +500,10 @@ try{
                 ]);
                 return ['id' => $trfId, 'deleted' => true];
             });
+            if ($oldKeyToDelete && preg_match('/^[a-f0-9]{32}$/D', $oldKeyToDelete)) {
+                $oldPath = ac_transfer_proof_dir() . '/' . $oldKeyToDelete . '.bin';
+                if (is_file($oldPath)) @unlink($oldPath);
+            }
         }
         elseif($action==='realize')$data=ac_budget_realize($conn,$actor,$body,$_FILES['proof']??null);
         elseif(in_array($action,['vendor_bill','approve_bill'],true))$data=ac_vendor_bill($conn,$actor,$body);

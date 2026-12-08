@@ -1,4 +1,14 @@
-import { LayoutGrid, DollarSign, TrendingUp, TrendingDown, FileText, WalletCards, CreditCard, Banknote } from "lucide-react";
+import {
+  LayoutGrid,
+  DollarSign,
+  TrendingUp,
+  TrendingDown,
+  FileText,
+  WalletCards,
+  CreditCard,
+  Banknote,
+  BarChart2,
+} from "lucide-react";
 
 export const FINANCE_MENU_ITEMS = [
   { title: "Dashboard", icon: LayoutGrid, color: "text-emerald-500 bg-emerald-50", path: "/dashboard-finance" },
@@ -19,6 +29,7 @@ export const FINANCE_MENU_ITEMS = [
   { title: "Laporan Keuangan", icon: DollarSign, color: "text-amber-500 bg-amber-50", path: "/laporan-keuangan" },
   { title: "Keuangan & Laba", icon: DollarSign, color: "text-amber-500 bg-amber-50", path: "/profit" },
   { title: "Anggaran", icon: WalletCards, color: "text-purple-500 bg-purple-50", path: "/anggaran" },
+  { title: "Realisasi Anggaran", icon: BarChart2, color: "text-indigo-500 bg-indigo-50", path: "/realisasi" },
   { title: "Penggajian Karyawan", icon: Banknote, color: "text-emerald-500 bg-emerald-50", path: "/salary" },
   { title: "Reimbursement", icon: CreditCard, color: "text-blue-500 bg-blue-50", path: "/reimbursement" },
 ];
@@ -26,7 +37,11 @@ export const FINANCE_MENU_ITEMS = [
 export function canAccessFinancePath(pathname) {
   const paths = [
     "/menu-finance",
-    ...FINANCE_MENU_ITEMS.map(item => item.path),
+    ...FINANCE_MENU_ITEMS.map((item) => item.path),
+    "/anggaran",
+    "/realisasi",
+    "/balance-sheet",
+    "/audit-trail",
     "/finance/student-billing",
     "/history-invoice",
     "/account-settings",
@@ -40,5 +55,5 @@ export function canAccessFinancePath(pathname) {
     "/cashflow",
     "/transfer",
   ];
-  return paths.some(path => pathname === path || pathname.startsWith(`${path}/`));
+  return paths.some((path) => pathname === path || pathname.startsWith(`${path}/`));
 }

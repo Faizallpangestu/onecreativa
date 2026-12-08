@@ -9,11 +9,16 @@ RewriteEngine Off
 # Pastikan PHP dieksekusi, bukan di-serve sebagai file statis
 # Dihapus: SetHandler application/x-httpd-php (menyebabkan Error 500 di Hostinger/LiteSpeed)
 
-# CORS headers untuk semua response dari folder ini
+# CORS headers untuk semua response dari folder ini (unset header PHP agar tidak terduplikasi menjadi *,*)
 <IfModule mod_headers.c>
+    Header unset Access-Control-Allow-Origin
+    Header unset Access-Control-Allow-Methods
+    Header unset Access-Control-Allow-Headers
+    Header unset X-Content-Type-Options
+
     Header always set Access-Control-Allow-Origin "*"
     Header always set Access-Control-Allow-Methods "GET, POST, PUT, DELETE, OPTIONS"
-    Header always set Access-Control-Allow-Headers "Content-Type, Authorization, X-Requested-With"
+    Header always set Access-Control-Allow-Headers "Content-Type, Authorization, X-Requested-With, X-Webhook-Secret"
     
     # Security headers
     Header always set X-Content-Type-Options "nosniff"

@@ -1,9 +1,9 @@
 <?php
 require_once __DIR__.'/employee_directory.php';
 
-function rs_admin(array $a):bool{return in_array($a['role'],['admin','super_admin','admin_lms','lms_admin','lpk'],true);}
-function rs_teacher(array $a):bool{return rs_admin($a)||$a['role']==='sensei'||$a['role']==='sensei_intensif';}
-function rs_start(mysqli $db,array $roles=['admin','super_admin','admin_lms','lms_admin','lpk','sensei','sensei_intensif','peserta_intensif']):array{
+function rs_admin(array $a):bool{return in_array($a['role'],['admin','super_admin','admin_lms','lms_admin','lpk','akademik','admin_akademik'],true);}
+function rs_teacher(array $a):bool{return rs_admin($a)||in_array($a['role'],['sensei','sensei_intensif'],true);}
+function rs_start(mysqli $db,array $roles=['admin','super_admin','admin_lms','lms_admin','lpk','akademik','admin_akademik','sensei','sensei_intensif','peserta_intensif','siswa']):array{
  $a=ed_start($db);
  set_exception_handler(function(Throwable $e){$code=$e instanceof AccountingException?$e->getCode():500;if($e instanceof mysqli_sql_exception&&$e->getCode()===1062)$code=409;if($code>=500)error_log(json_encode(['request_id'=>$GLOBALS['employee_request_id'],'module'=>'relationships','error_class'=>get_class($e),'error_code'=>$e->getCode()]));ed_respond($code,['status'=>'error','message'=>$code>=500?'Data modul belum dapat diproses. Hubungi administrator dengan ID permintaan.':($e instanceof mysqli_sql_exception?'Relasi atau identitas sudah terdaftar.':$e->getMessage())]);});
  if(!in_array($a['role'],$roles,true))ac_fail('Akses modul tidak diizinkan.',403);
@@ -18,8 +18,8 @@ function rs_student(mysqli $db,array $a):array{
 }
 function rs_meeting_filter(array $a,string $alias='m'):string{
  if(rs_admin($a))return '1=1';$uid=(int)$a['id'];
- $teacher=$a['role']==='sensei'?'ta.sensei_user_id='.$uid:"EXISTS(SELECT 1 FROM lms_class_enrollments ce JOIN peserta_intensif p ON p.id=ce.student_id WHERE ce.class_id=ta.class_id AND p.user_id=$uid AND (ce.status='active' OR ce.left_on IS NOT NULL) AND ce.joined_on<=$alias.meeting_date AND (ce.left_on IS NULL OR ce.left_on>=$alias.meeting_date))";
- return "EXISTS(SELECT 1 FROM lms_meeting_assignments ma JOIN lms_teaching_assignments ta ON ta.id=ma.assignment_id JOIN lms_classes c ON c.id=ta.class_id JOIN users teacher ON teacher.id=ta.sensei_user_id JOIN roles tr ON tr.id=teacher.role_id WHERE ma.meeting_id=$alias.id AND ta.is_active=1 AND c.status IN ('active','closed') AND teacher.is_active=1 AND tr.name='sensei' AND ta.starts_on<=$alias.meeting_date AND (ta.ends_on IS NULL OR ta.ends_on>=$alias.meeting_date) AND $teacher)";
+ $teacher=in_array($a['role'],['sensei','sensei_intensif'],true)?'ta.sensei_user_id='.$uid:"EXISTS(SELECT 1 FROM lms_class_enrollments ce JOIN peserta_intensif p ON p.id=ce.student_id WHERE ce.class_id=ta.class_id AND p.user_id=$uid AND (ce.status='active' OR ce.left_on IS NOT NULL) AND ce.joined_on<=$alias.meeting_date AND (ce.left_on IS NULL OR ce.left_on>=$alias.meeting_date))";
+ return "EXISTS(SELECT 1 FROM lms_meeting_assignments ma JOIN lms_teaching_assignments ta ON ta.id=ma.assignment_id JOIN lms_classes c ON c.id=ta.class_id JOIN users teacher ON teacher.id=ta.sensei_user_id JOIN roles tr ON tr.id=teacher.role_id WHERE ma.meeting_id=$alias.id AND ta.is_active=1 AND c.status IN ('active','closed') AND teacher.is_active=1 AND tr.name IN ('sensei','sensei_intensif') AND ta.starts_on<=$alias.meeting_date AND (ta.ends_on IS NULL OR ta.ends_on>=$alias.meeting_date) AND $teacher)";
 }
 function rs_meeting(mysqli $db,array $a,int $id,bool $write=false):array{
  $m=ac_one($db,"SELECT m.*,ta.id AS assignment_id,ta.class_id,ta.sensei_user_id AS assigned_sensei,c.status AS class_status,c.timezone FROM lms_meetings m LEFT JOIN lms_meeting_assignments ma ON ma.meeting_id=m.id LEFT JOIN lms_teaching_assignments ta ON ta.id=ma.assignment_id LEFT JOIN lms_classes c ON c.id=ta.class_id WHERE m.id=? AND ".rs_meeting_filter($a),[$id]);
@@ -29,17 +29,17 @@ function rs_meeting(mysqli $db,array $a,int $id,bool $write=false):array{
 }
 function rs_class_filter(array $a,string $alias='c'):string{
  if(rs_admin($a))return '1=1';$uid=(int)$a['id'];
- if($a['role']==='sensei')return "EXISTS(SELECT 1 FROM lms_teaching_assignments ta WHERE ta.class_id=$alias.id AND ta.sensei_user_id=$uid AND ta.is_active=1 AND ta.starts_on<=CURDATE() AND (ta.ends_on IS NULL OR ta.ends_on>=CURDATE()))";
+ if(in_array($a['role'],['sensei','sensei_intensif'],true))return "EXISTS(SELECT 1 FROM lms_teaching_assignments ta WHERE ta.class_id=$alias.id AND ta.sensei_user_id=$uid AND ta.is_active=1 AND ta.starts_on<=CURDATE() AND (ta.ends_on IS NULL OR ta.ends_on>=CURDATE()))";
  return "(EXISTS(SELECT 1 FROM lms_class_enrollments ce JOIN peserta_intensif p ON p.id=ce.student_id WHERE ce.class_id=$alias.id AND p.user_id=$uid AND ce.status='active') OR EXISTS(SELECT 1 FROM peserta_intensif p WHERE p.user_id=$uid AND LOWER(TRIM(p.batch))=LOWER(TRIM($alias.batch)) AND $alias.status='active'))";
 }
 function rs_roster(mysqli $db,array $a):array{
- $self=$a['role']==='peserta_intensif'?' AND p.user_id='.(int)$a['id']:'';
- return ac_rows($db,"SELECT DISTINCT p.id,p.user_id,p.nama_lengkap AS name,p.nama_lengkap,p.level,p.batch,u.is_active FROM peserta_intensif p JOIN users u ON u.id=p.user_id JOIN roles r ON r.id=u.role_id WHERE r.name='peserta_intensif' AND u.is_active=1 AND LOWER(p.program) NOT LIKE '%sotsugyo%' AND LOWER(p.program) NOT LIKE '%matching%' AND LOWER(p.program) NOT LIKE '%alumni%' $self AND (EXISTS(SELECT 1 FROM lms_class_enrollments ce JOIN lms_classes c ON c.id=ce.class_id WHERE ce.student_id=p.id AND ce.status='active' AND c.status='active' AND ".rs_class_filter($a).") OR EXISTS(SELECT 1 FROM lms_classes c WHERE LOWER(TRIM(c.batch))=LOWER(TRIM(p.batch)) AND c.status='active' AND ".rs_class_filter($a).")) ORDER BY p.nama_lengkap");
+ $self=in_array($a['role'],['peserta_intensif','siswa'],true)?' AND p.user_id='.(int)$a['id']:'';
+ return ac_rows($db,"SELECT DISTINCT p.id,p.user_id,p.nama_lengkap AS name,p.nama_lengkap,p.level,p.batch,u.is_active FROM peserta_intensif p JOIN users u ON u.id=p.user_id JOIN roles r ON r.id=u.role_id WHERE r.name IN ('peserta_intensif','siswa') AND u.is_active=1 AND LOWER(p.program) NOT LIKE '%sotsugyo%' AND LOWER(p.program) NOT LIKE '%matching%' AND LOWER(p.program) NOT LIKE '%alumni%' $self AND (EXISTS(SELECT 1 FROM lms_class_enrollments ce JOIN lms_classes c ON c.id=ce.class_id WHERE ce.student_id=p.id AND ce.status='active' AND c.status='active' AND ".rs_class_filter($a).") OR EXISTS(SELECT 1 FROM lms_classes c WHERE LOWER(TRIM(c.batch))=LOWER(TRIM(p.batch)) AND c.status='active' AND ".rs_class_filter($a).")) ORDER BY p.nama_lengkap");
 }
 function rs_audit(mysqli $db,array $a,string $entity,int|string $id,string $event,array $details=[]):void{ac_audit($db,$a,$entity,(string)$id,$event,$details);}
 function rs_assignment(mysqli $db,array $a,int $id,string $date):array{
  $ta=ac_one($db,"SELECT ta.*,c.status,u.is_active AS teacher_active,r.name AS teacher_role FROM lms_teaching_assignments ta JOIN lms_classes c ON c.id=ta.class_id JOIN users u ON u.id=ta.sensei_user_id JOIN roles r ON r.id=u.role_id WHERE ta.id=?",[$id]);
- if(!$ta||(!$ta['teacher_active'])||$ta['teacher_role']!=='sensei'||!$ta['is_active']||$ta['status']!=='active'||$date<$ta['starts_on']||($ta['ends_on']&&$date>$ta['ends_on']))ac_fail('Assignment pengajar/tanggal tidak aktif atau tidak valid.',409);
+ if(!$ta||(!$ta['teacher_active'])||!in_array($ta['teacher_role'],['sensei','sensei_intensif'],true)||!$ta['is_active']||$ta['status']!=='active'||$date<$ta['starts_on']||($ta['ends_on']&&$date>$ta['ends_on']))ac_fail('Assignment pengajar/tanggal tidak aktif atau tidak valid.',409);
  if(!rs_admin($a)&&(int)$ta['sensei_user_id']!==(int)$a['id'])ac_fail('Assignment bukan milik pengajar ini.',403);return $ta;
 }
 function rs_admin_mutate(mysqli $db,array $a,array $d):array{

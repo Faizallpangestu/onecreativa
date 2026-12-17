@@ -1,3 +1,5 @@
+import { lmsFetch as fetch } from '../../utils/lmsFetch';
+import { Link } from 'react-router-dom';
 import { useState, useEffect } from "react";
 import Layout from "../../components/Layout";
 import {
@@ -327,7 +329,8 @@ export default function LmsProgram() {
                     Lihat Batch &rarr;
                   </a>
 
-                  <div className="flex items-center gap-1.5 self-end sm:self-auto">
+                  <div className="flex flex-wrap items-center gap-1.5 self-end sm:self-auto">
+                    <Link to={'/lms/batch?program_id=' + prog.id} className="inline-flex min-h-11 items-center px-2 text-xs font-bold text-blue-700">Lihat Angkatan</Link>
                     <button
                       onClick={() => handleEditProgram(prog)}
                       className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-slate-200 hover:bg-blue-50 hover:text-blue-700 text-slate-600 text-[11px] font-bold transition-all"

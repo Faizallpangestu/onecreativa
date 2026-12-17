@@ -1,14 +1,15 @@
 <?php
 require_once __DIR__.'/relationships.php';
-function ls_task(mysqli $db,array $a,int $id,bool $write=false):array{$t=ac_one($db,'SELECT * FROM lms_tasks WHERE id=?',[$id]);if(!$t)ac_fail('Tugas tidak ditemukan.',404);$m=rs_meeting($db,$a,(int)$t['meeting_id'],$write);if($m['type']==='Libur'&&$write)ac_fail('Pertemuan dibatalkan.',409);return $t+['class_id'=>$m['class_id'],'timezone'=>$m['timezone']];}
+require_once __DIR__.'/lms_notifications.php';
+function ls_task(mysqli $db,array $a,int $id,bool $write=false):array{$t=ac_one($db,'SELECT * FROM lms_tasks WHERE id=?',[$id]);if(!$t)ac_fail('Tugas tidak ditemukan.',404);$m=rs_meeting($db,$a,(int)$t['meeting_id'],$write);if($m['type']==='Libur'&&$write)ac_fail('Pertemuan dibatalkan.',409);if(!empty($t['class_id'])&&(int)$t['class_id']!==(int)$m['class_id'])ac_fail('Tugas perlu ditautkan ke pertemuan pada kelas yang sama.',409);return array_replace($t,['class_id'=>$m['class_id'],'timezone'=>$m['timezone']]);}
 function ls_submissions(mysqli $db,array $a,?int $task=null):array{
  if($task)ls_task($db,$a,$task);
- $filter=$a['role']==='peserta_intensif'?' AND s.siswa_id='.(int)$a['id']:'';if($task)$filter.=' AND s.task_id='.$task;
+ $filter=rs_learner($a)?' AND s.siswa_id='.(int)$a['id']:'';if($task)$filter.=' AND s.task_id='.$task;
  $rows=ac_rows($db,'SELECT s.*,p.nama_lengkap AS siswa_name,m.title AS meeting_title,t.title AS task_title,t.category,gp.published_at,gp.class_id FROM lms_submissions s JOIN lms_tasks t ON t.id=s.task_id JOIN lms_meetings m ON m.id=t.meeting_id LEFT JOIN peserta_intensif p ON p.user_id=s.siswa_id LEFT JOIN lms_grade_publications gp ON gp.submission_id=s.id WHERE '.rs_meeting_filter($a).$filter.' ORDER BY s.submitted_at DESC');
- if($a['role']==='peserta_intensif')foreach($rows as &$r)if(!$r['published_at']){$r['grade']=null;$r['feedback']=null;if($r['status']==='graded')$r['status']='submitted';}unset($r);return $rows;
+ if(rs_learner($a))foreach($rows as &$r)if(!$r['published_at']){$r['grade']=null;$r['feedback']=null;if($r['status']==='graded')$r['status']='submitted';}unset($r);return $rows;
 }
 function ls_submit(mysqli $db,array $a,array $d):array{
- if($a['role']!=='peserta_intensif')ac_fail('Submission hanya oleh akun siswa.',403);rs_student($db,$a);
+ if(!rs_learner($a))ac_fail('Submission hanya oleh akun siswa.',403);rs_student($db,$a);
  return ac_atomic($db,function()use($db,$a,$d){
   ac_one($db,'SELECT id FROM users WHERE id=? FOR UPDATE',[(int)$a['id']]);$task=ac_id($d['task_id']??null);$t=ls_task($db,$a,$task);$m=rs_meeting($db,$a,(int)$t['meeting_id']);if($m['type']==='Libur'||$m['class_status']!=='active')ac_fail('Pertemuan tidak menerima submission.',409);
   if($t['due_date']&&new DateTimeImmutable('now',new DateTimeZone($t['timezone']))>new DateTimeImmutable($t['due_date'],new DateTimeZone($t['timezone'])))ac_fail('Batas pengumpulan tugas telah lewat.',409);
@@ -16,7 +17,9 @@ function ls_submit(mysqli $db,array $a,array $d):array{
   $text=ac_text($d['submission_text']??'','Jawaban',30000,false);$file=rs_upload('submission_file','submissions');if($text===''&&!$file&&!($old['submission_file']??null))ac_fail('Jawaban atau dokumen wajib diisi.');
   if($old){$id=(int)$old['id'];if($text===$old['submission_text']&&!$file)return ['id'=>$id];ac_query($db,"UPDATE lms_submissions SET submission_text=?,submission_file=?,status='submitted',submitted_at=CURRENT_TIMESTAMP WHERE id=?",[$text,$file??$old['submission_file'],$id]);}
   else{ac_query($db,'INSERT INTO lms_submissions(task_id,siswa_id,submission_text,submission_file) VALUES(?,?,?,?)',[$task,(int)$a['id'],$text,$file]);$id=$db->insert_id;}
-  rs_audit($db,$a,'lms_submission',$id,$old?'resubmitted':'submitted',['task_id'=>$task]);return ['id'=>$id];
+  rs_audit($db,$a,'lms_submission',$id,$old?'resubmitted':'submitted',['task_id'=>$task]);
+  ln_notify_class($db,(int)$t['class_id'],'task-submit:'.$id.':'.date('YmdHis'),'Pengumpulan Tugas','Tugas dikumpulkan oleh '.$student['nama_lengkap'],$t['title'],'/lms/tugas?task_id='.$task,(int)$a['id'],'submission',$id);
+  return ['id'=>$id];
  });
 }
 function ls_grade(mysqli $db,array $a,array $d):array{
@@ -27,7 +30,10 @@ function ls_grade(mysqli $db,array $a,array $d):array{
   if(($d['action']??'')==='publish'){
    if($s['status']!=='graded'||$s['grade']===null||$s['grade']===''||!$publication)ac_fail('Nilai belum lengkap; simpan draft penilaian dahulu.',409);
    if($publication['published_at'])return ['id'=>$id,'published'=>true];
-   ac_query($db,'UPDATE lms_grade_publications SET published_by=?,published_at=NOW() WHERE submission_id=?',[(int)$a['id'],$id]);rs_audit($db,$a,'lms_submission',$id,'grade_published');return ['id'=>$id,'published'=>true];
+   ac_query($db,'UPDATE lms_grade_publications SET published_by=?,published_at=NOW() WHERE submission_id=?',[(int)$a['id'],$id]);
+   rs_audit($db,$a,'lms_submission',$id,'grade_published');
+   ln_notify_user($db,(int)$s['siswa_id'],'task-grade:'.$id,'Nilai Tugas','Nilai tugas sudah diterbitkan',$t['title'],'/lms/nilai-siswa','submission',$id);
+   return ['id'=>$id,'published'=>true];
   }
   if($publication&&$publication['published_at'])ac_fail('Nilai terpublikasi tidak diubah diam-diam. Gunakan proses koreksi yang direview.',409);
   $grade=(string)($d['grade']??'');if(!preg_match('/^\d{1,3}(?:\.\d{1,2})?$/D',$grade)||(float)$grade>100)ac_fail('Nilai harus 0 sampai 100.');
@@ -36,7 +42,7 @@ function ls_grade(mysqli $db,array $a,array $d):array{
  });
 }
 function ls_grades(mysqli $db,array $a):array{
- $rows=rs_roster($db,$a);foreach($rows as &$r){$grade=ac_one($db,'SELECT g.*,gp.published_at,gp.class_id FROM lms_grades g LEFT JOIN lms_grade_publications gp ON gp.grade_record_id=g.id WHERE g.siswa_id=?',[(int)$r['id']]);$inScope=$grade&&$grade['class_id']&&ac_one($db,'SELECT c.id FROM lms_classes c WHERE c.id=? AND '.rs_class_filter($a),[(int)$grade['class_id']]);$visible=$inScope&&($a['role']!=='peserta_intensif'||$grade['published_at']);foreach(['quiz','latihan1','latihan2','kaiwa']as $key)$r[$key]=$visible?$grade[$key]:null;$r['grade_record_id']=$inScope?($grade['id']??null):null;$r['published_at']=$inScope?($grade['published_at']??null):null;$r['class']=trim(($r['level']??'').' - '.($r['batch']??''));}unset($r);return $rows;
+ $rows=rs_roster($db,$a);foreach($rows as &$r){$grade=ac_one($db,'SELECT g.*,gp.published_at,gp.class_id FROM lms_grades g LEFT JOIN lms_grade_publications gp ON gp.grade_record_id=g.id WHERE g.siswa_id=?',[(int)$r['id']]);$inScope=$grade&&$grade['class_id']&&ac_one($db,'SELECT c.id FROM lms_classes c WHERE c.id=? AND '.rs_class_filter($a),[(int)$grade['class_id']]);$visible=$inScope&&(!rs_learner($a)||$grade['published_at']);foreach(['quiz','latihan1','latihan2','kaiwa']as $key)$r[$key]=$visible?$grade[$key]:null;$r['grade_record_id']=$inScope?($grade['id']??null):null;$r['published_at']=$inScope?($grade['published_at']??null):null;$r['class']=trim(($r['level']??'').' - '.($r['batch']??''));}unset($r);return $rows;
 }
 function ls_summary_save(mysqli $db,array $a,array $d):array{
  if(!rs_teacher($a))ac_fail('Hanya pengajar/admin dapat menilai.',403);

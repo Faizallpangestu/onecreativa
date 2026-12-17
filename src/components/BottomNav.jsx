@@ -1,14 +1,64 @@
 import { logoutUser } from "../utils/logoutUser";
-import { useLocation, useNavigate } from "react-router-dom";
-import { Home, Users, Clock, Settings, LogOut, DollarSign, ArrowUpRight, ArrowDownRight, WalletCards, Menu as MenuIcon } from "lucide-react";
+import { Link, useLocation, useNavigate } from "react-router-dom";
+import { Home, Users, Clock, Settings, LogOut, DollarSign, ArrowUpRight, ArrowDownRight, WalletCards, School, BookOpen, ClipboardList, CalendarDays, ChartNoAxesColumnIncreasing } from "lucide-react";
 import { getRoleLandingPath, normalizeRole } from "../utils/roleAccess";
 
-export default function BottomNav({ onOpenMenu }) {
+const lmsTabs = {
+  admin: [
+    { label: "Beranda", path: "/dashboard-creativa", aliases: ["/lms/dashboard"], icon: Home },
+    { label: "Kelas", path: "/lms/classes", aliases: ["/lms/kelas", "/lms/enrollment"], icon: School },
+    { label: "Siswa", path: "/lms/siswa", aliases: ["/lpk-intensif"], icon: Users },
+    { label: "Nilai", path: "/lms/nilai-siswa", aliases: ["/lms/gradebook"], icon: ChartNoAxesColumnIncreasing },
+  ],
+  sensei: [
+    { label: "Beranda", path: "/dashboard-sensei", icon: Home },
+    { label: "Agenda", path: "/sensei/agenda", icon: CalendarDays },
+    { label: "Tugas", path: "/sensei/tugas", icon: ClipboardList },
+    { label: "Nilai", path: "/sensei/nilai-siswa", icon: ChartNoAxesColumnIncreasing },
+  ],
+  siswa: [
+    { label: "Beranda", path: "/dashboard-siswa-intensif", icon: Home },
+    { label: "Kelas", path: "/lms/kelas-saya", icon: School },
+    { label: "Materi", path: "/lms/materi", icon: BookOpen },
+    { label: "Nilai", path: "/lms/nilai", icon: ChartNoAxesColumnIncreasing },
+  ],
+};
+
+export default function BottomNav({ appearance, onOpenMenu }) {
   const navigate = useNavigate();
   const location = useLocation();
 
   let user = null;
   try { user = JSON.parse(localStorage.getItem("user") || "null"); } catch { user = null; }
+
+  if (appearance === "lms") {
+    const role = normalizeRole(user?.role_name);
+    const landing = getRoleLandingPath(role);
+    const tabs = landing === "/dashboard-sensei"
+      ? lmsTabs.sensei
+      : landing === "/dashboard-siswa-intensif" ? lmsTabs.siswa : lmsTabs.admin;
+
+    return (
+      <nav aria-label="Navigasi cepat LMS" className="z-20 shrink-0 border-t border-slate-200 bg-white pb-[env(safe-area-inset-bottom)] lg:hidden">
+        <div className="mx-auto grid max-w-lg grid-cols-4 gap-1 px-2 py-1.5">
+          {tabs.map(({ label, path, aliases = [], icon: Icon }) => {
+            const isActive = [path, ...aliases].includes(location.pathname);
+            return (
+              <Link
+                key={path}
+                to={path}
+                aria-current={isActive ? "page" : undefined}
+                className={`flex min-h-[52px] flex-col items-center justify-center gap-0.5 rounded-xl text-xs font-semibold ${isActive ? "bg-blue-50 text-blue-800" : "text-slate-600 hover:bg-slate-50"}`}
+              >
+                <Icon aria-hidden="true" className="h-5 w-5" strokeWidth={isActive ? 2.25 : 1.8} />
+                {label}
+              </Link>
+            );
+          })}
+        </div>
+      </nav>
+    );
+  }
 
   let dashboardPath = "/dashboard";
   if (user) {

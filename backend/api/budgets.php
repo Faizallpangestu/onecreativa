@@ -24,7 +24,7 @@ try {
             $result = budget_realize_direct($conn, $actor, $data, $_FILES['proof'] ?? $_FILES['attachment'] ?? null);
             echo json_encode(['status' => 'success', 'data' => $result], JSON_UNESCAPED_UNICODE);
         } else {
-            $request = budget_mutate($conn, $actor, $data, $_FILES['attachment'] ?? null);
+            $request = budget_mutate($conn, $actor, $data, $_FILES['attachments'] ?? $_FILES['attachment'] ?? null);
             echo json_encode(['status' => 'success', 'data' => $request], JSON_UNESCAPED_UNICODE);
         }
     } elseif ($_SERVER['REQUEST_METHOD'] === 'GET') {

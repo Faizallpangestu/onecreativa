@@ -11,15 +11,15 @@ function la_issue(mysqli $db,array $a,int $meeting):array{
  return ac_atomic($db,function()use($db,$a,$meeting){ac_one($db,'SELECT id FROM lms_meetings WHERE id=? FOR UPDATE',[$meeting]);$m=rs_meeting($db,$a,$meeting,true);$now=la_window($m);$token=bin2hex(random_bytes(32));$expiry=$now->modify('+5 minutes');ac_query($db,'UPDATE lms_attendance_sessions SET revoked=1 WHERE meeting_id=? AND revoked=0',[$meeting]);ac_query($db,'INSERT INTO lms_attendance_sessions(meeting_id,token_hash,issued_by,issued_at,expires_at) VALUES(?,?,?,?,?)',[$meeting,hash('sha256',$token),(int)$a['id'],$now->format('Y-m-d H:i:s'),$expiry->format('Y-m-d H:i:s')]);rs_audit($db,$a,'attendance_session',$db->insert_id,'issued',['meeting_id'=>$meeting]);return ['meeting_id'=>$meeting,'token'=>$token,'expires_at'=>$expiry->format(DateTimeInterface::ATOM),'payload'=>json_encode(['type'=>'creativa_attendance','meeting_id'=>$meeting,'token'=>$token]),'ttl_seconds'=>300];});
 }
 function la_rows(mysqli $db,array $a,?int $meeting=null):array{
- if($meeting)rs_meeting($db,$a,$meeting);$where=$a['role']==='peserta_intensif'?' AND a.siswa_id='.(int)$a['id']:'';if($meeting)$where.=' AND a.meeting_id='.$meeting;
+ if($meeting)rs_meeting($db,$a,$meeting);$where=rs_learner($a)?' AND a.siswa_id='.(int)$a['id']:'';if($meeting)$where.=' AND a.meeting_id='.$meeting;
  return ac_rows($db,'SELECT a.*,m.title AS meeting_title,m.meeting_date,m.start_time,m.end_time,p.nama_lengkap AS siswa_name FROM lms_attendance a JOIN lms_meetings m ON m.id=a.meeting_id LEFT JOIN peserta_intensif p ON p.user_id=a.siswa_id WHERE '.rs_meeting_filter($a).$where.' ORDER BY m.meeting_date DESC,a.attended_at DESC');
 }
 function la_save(mysqli $db,array $a,array $d):array{
  return ac_atomic($db,function()use($db,$a,$d){
-  $meeting=ac_id($d['meeting_id']??null);ac_one($db,'SELECT id FROM lms_meetings WHERE id=? FOR UPDATE',[$meeting]);$m=rs_meeting($db,$a,$meeting,$a['role']!=='peserta_intensif');
-  $student=$a['role']==='peserta_intensif'?(int)$a['id']:ac_id($d['siswa_id']??null);$action=$d['action']??'check_in';
+  $meeting=ac_id($d['meeting_id']??null);ac_one($db,'SELECT id FROM lms_meetings WHERE id=? FOR UPDATE',[$meeting]);$m=rs_meeting($db,$a,$meeting,!rs_learner($a));
+  $student=rs_learner($a)?(int)$a['id']:ac_id($d['siswa_id']??null);$action=$d['action']??'check_in';
   if(!ac_one($db,"SELECT p.id FROM peserta_intensif p JOIN users u ON u.id=p.user_id JOIN roles r ON r.id=u.role_id JOIN lms_class_enrollments ce ON ce.student_id=p.id WHERE p.user_id=? AND u.is_active=1 AND r.name='peserta_intensif' AND ce.class_id=? AND (ce.status='active' OR ce.left_on IS NOT NULL) AND ce.joined_on<=? AND (ce.left_on IS NULL OR ce.left_on>=?)",[$student,(int)$m['class_id'],$m['meeting_date'],$m['meeting_date']]))ac_fail('Siswa tidak terdaftar di kelas pertemuan.',403);
-  if($a['role']==='peserta_intensif'){
+  if(rs_learner($a)){
    rs_student($db,$a);if(!in_array($action,['check_in','check_out'],true))ac_fail('Perubahan status hanya oleh pengajar/admin.',403);$now=la_window($m);$token=$d['token']??'';if(!is_string($token)||!preg_match('/^[a-f0-9]{64}$/D',$token))ac_fail('Scan kode presensi valid dari pengajar.',403);
    $session=ac_one($db,'SELECT id FROM lms_attendance_sessions WHERE meeting_id=? AND token_hash=? AND revoked=0 AND expires_at>?',[$meeting,hash('sha256',$token),$now->format('Y-m-d H:i:s')]);if(!$session)ac_fail('Kode presensi telah kedaluwarsa atau dibatalkan.',403);
   }else{$now=new DateTimeImmutable('now',new DateTimeZone($m['timezone']));if($m['meeting_date']>$now->format('Y-m-d'))ac_fail('Presensi masa depan tidak dapat dicatat.',409);if(!in_array($action,['status'],true))ac_fail('Pengajar menggunakan perubahan status yang diaudit. Siswa check-in melalui QR sendiri.');}

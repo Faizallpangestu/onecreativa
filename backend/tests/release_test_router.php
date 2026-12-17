@@ -7,6 +7,7 @@ $path=parse_url($_SERVER['REQUEST_URI'],PHP_URL_PATH);
 if(!preg_match('#^/api/([a-z_]+\.php)$#D',$path,$match)){http_response_code(404);exit;}
 $endpoint=$match[1];
 $allowed=['face_clock.php','face_enroll.php','login.php','logout.php','session.php','relationships.php','employees.php','employee_stats.php','profile.php','upload_photo.php','attendance.php','leaves.php','positions.php','departments.php','settings.php','overtime.php','daily_reports.php','lpk_matching.php','lpk_intensif.php','lpk_nenkin.php','lpk_mendang.php','lpk_alumni.php','lms_meetings.php','lms_tasks.php','lms_submissions.php','lms_grades.php','lms_attendance.php','lms_dashboard_stats.php','sensei_dashboard_stats.php','student_billing.php','accounting.php','billing.php','invoice.php','reimbursements.php','lms_announcements.php','lms_leaderboard.php'];
+$allowed=array_merge($allowed,['lms_academic.php','lms_classroom.php','lms_competencies.php','lms_assessments.php','lms_kotoba_progress.php','lms_quiz_api.php']);
 if(!in_array($endpoint,$allowed,true)){http_response_code(404);exit;}
 define('CREATIVA_TEST_ROUTER',true);
 define('SALARY_DISABLE_EXTERNAL_EMAIL',true);

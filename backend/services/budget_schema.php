@@ -28,6 +28,31 @@ function install_budget_schema(mysqli $db): void {
             }
         } catch (Throwable $ignored) {}
     }
+    $db->query("CREATE TABLE IF NOT EXISTS budget_request_attachments (
+        id INT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+        budget_request_id INT UNSIGNED NOT NULL,
+        attachment_type ENUM('file','link') NOT NULL,
+        attachment_key CHAR(32) NULL,
+        attachment_name VARCHAR(255) NULL,
+        attachment_mime VARCHAR(100) NULL,
+        attachment_link VARCHAR(2048) NULL,
+        created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        CONSTRAINT fk_budget_attachments_request FOREIGN KEY(budget_request_id) REFERENCES budget_requests(id) ON DELETE CASCADE,
+        INDEX idx_budget_attachments_request(budget_request_id,id),
+        INDEX idx_budget_attachments_key(attachment_key)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci");
+    try {
+        $db->query("INSERT INTO budget_request_attachments (budget_request_id,attachment_type,attachment_key,attachment_name)
+            SELECT b.id,'file',b.attachment_key,b.attachment_name FROM budget_requests b
+            WHERE b.attachment_key IS NOT NULL AND NOT EXISTS (
+                SELECT 1 FROM budget_request_attachments a WHERE a.budget_request_id=b.id AND a.attachment_type='file' AND a.attachment_key=b.attachment_key
+            )");
+        $db->query("INSERT INTO budget_request_attachments (budget_request_id,attachment_type,attachment_link)
+            SELECT b.id,'link',b.attachment_link FROM budget_requests b
+            WHERE b.attachment_link IS NOT NULL AND b.attachment_link<>'' AND NOT EXISTS (
+                SELECT 1 FROM budget_request_attachments a WHERE a.budget_request_id=b.id AND a.attachment_type='link' AND a.attachment_link=b.attachment_link
+            )");
+    } catch (Throwable $ignored) {}
     $db->query("CREATE TABLE IF NOT EXISTS budget_request_items (
         id INT UNSIGNED AUTO_INCREMENT PRIMARY KEY, budget_request_id INT UNSIGNED NOT NULL,
         category VARCHAR(100) NOT NULL, description VARCHAR(500) NOT NULL,

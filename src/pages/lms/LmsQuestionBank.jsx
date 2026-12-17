@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo } from 'react';
+import { useState, useEffect, useMemo, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
 import Layout from '../../components/Layout';
 import {
@@ -44,18 +44,17 @@ export default function LmsQuestionBank() {
   const [isLoading, setIsLoading] = useState(true);
 
   // Preview & Edit modal state
-  const [previewQuestion, setPreviewQuestion] = useState(null);
   const [editingQuestion, setEditingQuestion] = useState(null);
 
   // Fetch questions from API
-  const fetchQuestions = async () => {
+  const fetchQuestions = useCallback(async (query = '') => {
     setIsLoading(true);
     try {
       const params = new URLSearchParams();
       if (selectedLevel !== 'ALL') params.append('level', selectedLevel);
       if (selectedCategory !== 'ALL') params.append('category', selectedCategory);
       if (selectedDifficulty !== 'ALL') params.append('difficulty', selectedDifficulty);
-      if (searchQuery) params.append('search', searchQuery);
+      if (query) params.append('search', query);
 
       const res = await fetch(`/backend/api/lms_quiz_api.php?action=question_bank&${params.toString()}`);
       const json = await res.json();
@@ -69,16 +68,16 @@ export default function LmsQuestionBank() {
     } finally {
       setIsLoading(false);
     }
-  };
+  }, [selectedLevel, selectedCategory, selectedDifficulty]);
 
   useEffect(() => {
     fetchQuestions();
-  }, [selectedLevel, selectedCategory, selectedDifficulty]);
+  }, [fetchQuestions]);
 
   // Handle Search submit
   const handleSearchSubmit = (e) => {
     e.preventDefault();
-    fetchQuestions();
+    fetchQuestions(searchQuery);
   };
 
   // Filtered by lesson / source / status in memory if backend returned broad results
@@ -393,7 +392,7 @@ export default function LmsQuestionBank() {
             </div>
           ) : (
             <div className="space-y-4">
-              {filteredQuestions.map((q, idx) => {
+              {filteredQuestions.map((q) => {
                 const opts = typeof q.options === 'string' ? JSON.parse(q.options) : q.options;
                 const takobotoQuery = q.word_jp || (q.question.match(/「(.*?)」/) ? q.question.match(/「(.*?)」/)[1] : '');
 

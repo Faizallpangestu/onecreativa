@@ -1,4 +1,5 @@
-import { useState, useMemo, useEffect, useRef } from 'react';
+import { moduleApi } from '../../utils/moduleApi';
+import { useState, useMemo, useEffect, useEffectEvent } from 'react';
 import Layout from '../../components/Layout';
 import { 
   Search, 
@@ -132,22 +133,12 @@ export default function LmsKotoba() {
   const [totalPages, setTotalPages] = useState(35);
   const [totalCount, setTotalCount] = useState(350);
 
-  // Favorites & Mastered storage
-  const [favorites, setFavorites] = useState(() => {
-    try {
-      return JSON.parse(localStorage.getItem('kotoba_favorites') || '[1, 4, 7]');
-    } catch {
-      return [1, 4, 7];
-    }
-  });
-
-  const [mastered, setMastered] = useState(() => {
-    try {
-      return JSON.parse(localStorage.getItem('kotoba_mastered') || '[1, 2, 4, 6, 7, 8]');
-    } catch {
-      return [1, 2, 4, 6, 7, 8];
-    }
-  });
+  const [favorites, setFavorites] = useState([]);
+  const [mastered, setMastered] = useState([]);
+  const [progressReady, setProgressReady] = useState(false);
+  const [progressSaving, setProgressSaving] = useState(false);
+  const [progressError, setProgressError] = useState('');
+  const [progressAttempt, setProgressAttempt] = useState(0);
 
   // Selected checkbox IDs
   const [selectedItemIds, setSelectedItemIds] = useState([]);
@@ -240,15 +231,16 @@ export default function LmsKotoba() {
     }
   ]);
 
-  // Sync favorites with localStorage
   useEffect(() => {
-    localStorage.setItem('kotoba_favorites', JSON.stringify(favorites));
-  }, [favorites]);
-
-  // Sync mastered with localStorage
-  useEffect(() => {
-    localStorage.setItem('kotoba_mastered', JSON.stringify(mastered));
-  }, [mastered]);
+    let active = true;
+    moduleApi('lms_kotoba_progress').then(data => {
+      if (!active) return;
+      setFavorites(data.favorites);
+      setMastered(data.mastered);
+      setProgressReady(true);
+    }).catch(err => { if (active) setProgressError(err.message); });
+    return () => { active = false; };
+  }, [progressAttempt]);
 
   // Map Jisho parts of speech to friendly Indonesian category
   const mapCategory = (posArray = []) => {
@@ -307,9 +299,10 @@ export default function LmsKotoba() {
   };
 
   // Live Jisho Fetch Function
-  const fetchJishoWords = async (levelTab, search, pageNum) => {
-    // If favorites or mastered tab, handle from local cache
+  const fetchJishoWords = useEffectEvent(async (levelTab, search, pageNum, signal) => {
+    // Progress views filter the current vocabulary list.
     if (levelTab === 'Favorit' || levelTab === 'Sudah Dikuasai') {
+      setIsLoading(false);
       return;
     }
 
@@ -336,12 +329,14 @@ export default function LmsKotoba() {
       // First try Vite dev proxy /jisho
       let response;
       try {
-        response = await axios.get(`/jisho/api/v1/search/words?keyword=${encodeURIComponent(query)}&page=${pageNum}`, { timeout: 6000 });
+        response = await axios.get(`/jisho/api/v1/search/words?keyword=${encodeURIComponent(query)}&page=${pageNum}`, { timeout: 6000, signal });
       } catch {
+        if (signal.aborted) return;
         // Fallback to PHP backend proxy
-        response = await axios.get(`/One-creativa/backend/api/jisho_proxy.php?keyword=${encodeURIComponent(query)}&page=${pageNum}`, { timeout: 8000 });
+        response = await axios.get(`/One-creativa/backend/api/jisho_proxy.php?keyword=${encodeURIComponent(query)}&page=${pageNum}`, { timeout: 8000, signal });
       }
 
+      if (signal.aborted) return;
       const rawData = response.data?.data || [];
       if (rawData.length > 0) {
         const parsedWords = rawData.map((item, idx) => {
@@ -380,23 +375,24 @@ export default function LmsKotoba() {
         setTotalPages(Math.max(1, Math.ceil(350 / 6)));
       }
     } catch (err) {
-      console.warn('Jisho Live API note:', err.message);
+      if (!signal.aborted) console.warn('Jisho Live API note:', err.message);
       // Keep existing curated words so UI never breaks
     } finally {
-      setIsLoading(false);
+      if (!signal.aborted) setIsLoading(false);
     }
-  };
+  });
 
   // Debounce search and tab trigger
-  const searchTimeoutRef = useRef(null);
-
   useEffect(() => {
-    if (searchTimeoutRef.current) clearTimeout(searchTimeoutRef.current);
-    searchTimeoutRef.current = setTimeout(() => {
-      fetchJishoWords(activeTab, searchQuery, currentPage);
+    const request = new AbortController();
+    const timer = setTimeout(() => {
+      void fetchJishoWords(activeTab, searchQuery, currentPage, request.signal);
     }, 400);
 
-    return () => clearTimeout(searchTimeoutRef.current);
+    return () => {
+      clearTimeout(timer);
+      request.abort();
+    };
   }, [activeTab, searchQuery, selectedLevel, currentPage]);
 
   // Audio Speech Synthesis
@@ -417,28 +413,29 @@ export default function LmsKotoba() {
     window.speechSynthesis.speak(utterance);
   };
 
-  // Toggle favorite
-  const toggleFavorite = (id) => {
-    setFavorites(prev => {
-      const exists = prev.includes(id);
-      const updated = exists ? prev.filter(x => x !== id) : [...prev, id];
-      Swal.fire({
-        toast: true,
-        position: 'top-end',
-        icon: !exists ? 'success' : 'info',
-        title: !exists ? 'Ditambahkan ke Favorit ⭐' : 'Dihapus dari Favorit',
-        showConfirmButton: false,
-        timer: 1500
-      });
-      return updated;
-    });
+  const updateProgress = async (bucket, id, value) => {
+    if (!progressReady || progressSaving) return;
+    setProgressSaving(true);
+    setProgressError('');
+    try {
+      const data = await moduleApi('lms_kotoba_progress', 'post', { bucket, key: String(id), value });
+      setFavorites(data.favorites);
+      setMastered(data.mastered);
+    } catch (err) {
+      setProgressError(err.message);
+    } finally {
+      setProgressSaving(false);
+    }
   };
+
+  const toggleFavorite = id => updateProgress('favorites', id, !favorites.includes(String(id)));
+  const toggleMastered = id => updateProgress('mastered', id, !mastered.includes(String(id)));
 
   // Filtered words for current display
   const displayedWords = useMemo(() => {
     return words.filter(item => {
-      if (activeTab === 'Favorit' && !favorites.includes(item.id)) return false;
-      if (activeTab === 'Sudah Dikuasai' && !mastered.includes(item.id)) return false;
+      if (activeTab === 'Favorit' && !favorites.includes(String(item.id))) return false;
+      if (activeTab === 'Sudah Dikuasai' && !mastered.includes(String(item.id))) return false;
       if (selectedCategory !== 'Semua Kategori' && !item.category.includes(selectedCategory)) return false;
       return true;
     });
@@ -588,6 +585,7 @@ export default function LmsKotoba() {
 
   return (
     <Layout>
+      {progressError && <p role="alert" className="mb-3 rounded-xl bg-rose-50 p-3 text-sm text-rose-800">{progressError} <button type="button" className="font-bold underline" onClick={() => { setProgressError(''); setProgressAttempt(attempt => attempt + 1); }}>Muat ulang progres</button></p>}
       <div className="min-h-screen bg-[#f8fafc] pb-16 font-sans">
         
         {/* ============================================================ */}
@@ -848,7 +846,7 @@ export default function LmsKotoba() {
                 <div className="space-y-3">
                   {displayedWords.map((item) => {
                     const isSelected = selectedItemIds.includes(item.id);
-                    const isFav = favorites.includes(item.id);
+                    const isFav = favorites.includes(String(item.id));
 
                     return (
                       <div
@@ -924,9 +922,9 @@ export default function LmsKotoba() {
                             {item.icon}
                           </div>
 
-                          {/* Star Favorite Button */}
+                                                    <button type="button" className="min-h-11 px-2 text-xs font-semibold text-blue-700" aria-pressed={mastered.includes(String(item.id))} disabled={!progressReady || progressSaving} onClick={() => toggleMastered(item.id)}>{mastered.includes(String(item.id)) ? 'Dikuasai' : 'Tandai dikuasai'}</button>
                           <button
-                            onClick={() => toggleFavorite(item.id)}
+                            disabled={!progressReady || progressSaving} aria-label="Favorit" aria-pressed={favorites.includes(String(item.id))} onClick={() => toggleFavorite(item.id)}
                             className="p-1.5 rounded-lg text-slate-300 hover:text-amber-400 transition-colors cursor-pointer"
                             title="Favorit"
                           >
@@ -977,8 +975,9 @@ export default function LmsKotoba() {
                           <span className="px-2 py-0.5 text-[10px] font-bold rounded-md bg-sky-50 text-sky-600 border border-sky-200">
                             {item.level}
                           </span>
-                          <button onClick={() => toggleFavorite(item.id)}>
-                            <Star className={`w-4 h-4 ${favorites.includes(item.id) ? 'text-amber-400 fill-amber-400' : 'text-slate-300'}`} />
+                                                    <button type="button" className="min-h-11 text-xs font-semibold text-blue-700" aria-pressed={mastered.includes(String(item.id))} disabled={!progressReady || progressSaving} onClick={() => toggleMastered(item.id)}>{mastered.includes(String(item.id)) ? 'Dikuasai' : 'Tandai dikuasai'}</button>
+                          <button disabled={!progressReady || progressSaving} aria-label="Favorit" aria-pressed={favorites.includes(String(item.id))} onClick={() => toggleFavorite(item.id)}>
+                            <Star className={`w-4 h-4 ${favorites.includes(String(item.id)) ? 'text-amber-400 fill-amber-400' : 'text-slate-300'}`} />
                           </button>
                         </div>
 

@@ -92,6 +92,13 @@ export default function LmsGradebook() {
     setActiveTab(getInitialTab(location.pathname));
   }, [location.pathname]);
 
+  useEffect(() => {
+    const availableCourses = data.courses || [];
+    if (availableCourses.length && !availableCourses.some((course) => Number(course.id) === Number(courseId))) {
+      setCourseId(Number(availableCourses[0].id));
+    }
+  }, [data.courses, courseId]);
+
   const fetchGradebook = useCallback(async (targetCourseId = courseId, targetClassId = classId) => {
     try {
       setLoading(true);
@@ -252,7 +259,7 @@ export default function LmsGradebook() {
     if (syncingWeb) return;
     setSyncingWeb(true);
     try {
-      const res = await axios.get("/api/lms_academic.php?action=sync_web_students");
+      const res = await axios.post("/api/lms_academic.php?action=sync_web_students");
       await fetchGradebook(courseId);
       if (res.data?.status === "success") {
         const d = res.data.data || {};
@@ -260,7 +267,7 @@ export default function LmsGradebook() {
           toast: true,
           position: "top-end",
           icon: "success",
-          title: `Sinkron creativabridging.com: +${d.inserted ?? 0} baru, ${d.updated ?? 0} update, -${d.deleted ?? 0} terhapus`,
+          title: `Sinkron creativabridging.com: +${d.inserted ?? 0} baru, ${d.updated ?? 0} update, ${d.archived ?? 0} dinonaktifkan`,
           showConfirmButton: false,
           timer: 2600
         });
@@ -359,7 +366,7 @@ export default function LmsGradebook() {
                 onChange={(e) => setClassId(e.target.value)}
                 className="w-full sm:w-56 text-xs font-bold text-slate-800 bg-rose-50/70 border border-rose-200/80 rounded-xl px-3 py-2 focus:outline-none focus:ring-2 focus:ring-rose-500/30"
               >
-                <option value="ALL_ENROLLED">Semua Kelas Terdaftar</option>
+                <option value="ALL_ENROLLED">Semua Kelas pada Kurikulum Terpilih</option>
                 {(data.classes || []).map((cls) => (
                   <option key={cls.id} value={String(cls.id)}>
                     {cls.name} ({cls.enrolled_count} siswa)
@@ -373,7 +380,11 @@ export default function LmsGradebook() {
               <BookOpen className="w-4 h-4 text-blue-600 shrink-0" />
               <select
                 value={courseId}
-                onChange={(e) => setCourseId(Number(e.target.value))}
+                onChange={(e) => {
+                  setCourseId(Number(e.target.value));
+                  setClassId("ALL_ENROLLED");
+                  setSelectedBatch("ALL");
+                }}
                 className="w-full sm:w-64 text-xs font-bold text-slate-800 bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 focus:outline-none focus:ring-2 focus:ring-blue-500/30"
               >
                 {(data.courses || []).length > 0 ? (

@@ -1,29 +1,18 @@
 import { useState, useEffect } from "react";
-import { useLocation, useNavigate } from "react-router-dom";
+import { useLocation } from "react-router-dom";
 import axios from "axios";
 import Layout from "../../components/Layout";
 import {
   Settings,
-  Sliders,
-  ShieldCheck,
   CheckCircle2,
   Save,
-  Key,
   Mic,
-  FileSpreadsheet,
-  Clock,
-  Building2,
-  BookOpen,
-  Award,
-  Layers,
-  Sparkles
 } from "lucide-react";
 import Swal from "sweetalert2";
 import admin3dBg from "../../assets/admin_3d_bg.webp";
 
 export default function LmsSettings() {
   const location = useLocation();
-  const navigate = useNavigate();
 
   // Determine initial active tab from route path
   const resolveTabFromPath = (pathname) => {
@@ -33,7 +22,7 @@ export default function LmsSettings() {
     return "general";
   };
 
-  const [activeTab, setActiveTab] = useState(() => resolveTabFromPath(location.pathname));
+  const activeTab = resolveTabFromPath(location.pathname);
   const [_loading, setLoading] = useState(true);
   const [auditLogs, setAuditLogs] = useState([]);
 
@@ -53,10 +42,6 @@ export default function LmsSettings() {
     gemini_key_masked: "",
     openai_key_masked: ""
   });
-
-  useEffect(() => {
-    setActiveTab(resolveTabFromPath(location.pathname));
-  }, [location.pathname]);
 
   useEffect(() => {
     fetchRealSettings();
@@ -93,14 +78,6 @@ export default function LmsSettings() {
     } catch (e) {
       console.error("Gagal mengambil audit log:", e);
     }
-  };
-
-  const handleTabClick = (tabId) => {
-    setActiveTab(tabId);
-    if (tabId === "general") navigate("/lms/settings");
-    else if (tabId === "ai") navigate("/lms/ai-settings");
-    else if (tabId === "rubrik") navigate("/lms/rubrik");
-    else if (tabId === "audit") navigate("/lms/audit-log");
   };
 
   const handleSave = async () => {
@@ -158,32 +135,6 @@ export default function LmsSettings() {
               </div>
             </div>
           </div>
-        </div>
-
-        {/* TAB SWITCHER */}
-        <div className="flex flex-wrap items-center gap-2 border-b border-slate-200 pb-3">
-          {[
-            { id: "general", label: "Konfigurasi Umum", icon: Settings },
-            { id: "ai", label: "Konfigurasi Percakapan (Kaiwa)", icon: Mic },
-            { id: "rubrik", label: "Rubrik & Skala 1-5", icon: FileSpreadsheet },
-            { id: "audit", label: "Audit Log Aktivitas", icon: ShieldCheck },
-          ].map((tab) => {
-            const TabIcon = tab.icon;
-            const isActive = activeTab === tab.id;
-            return (
-              <button
-                key={tab.id}
-                onClick={() => handleTabClick(tab.id)}
-                className={`inline-flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer ${isActive
-                  ? "bg-blue-600 text-white shadow-md shadow-blue-200"
-                  : "bg-white text-slate-600 hover:bg-slate-100 border border-slate-200"
-                  }`}
-              >
-                <TabIcon className="w-3.5 h-3.5" />
-                <span>{tab.label}</span>
-              </button>
-            );
-          })}
         </div>
 
         {/* GENERAL TAB */}

@@ -2,435 +2,250 @@ import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import axios from 'axios';
 import {
+  CalendarDays,
+  ChevronDown,
+  ChevronRight,
   GraduationCap,
-  BookOpen,
-  Users,
-  Calendar,
-  Sparkles,
-  Mic,
-  Award,
   Layers,
-  CheckCircle2,
-  TrendingUp,
-  FileText,
-  Volume2,
-  Headphones,
-  Edit3,
-  MessageSquare,
-  ArrowRight
+  Presentation,
+  School,
+  Users,
 } from 'lucide-react';
+import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import Layout from '../components/Layout';
 import { useSEO } from '../hooks/useSEO';
-import bannerStudents from '../assets/banner_students_intensif.jpg';
+import bannerStudents from '../assets/dashboard-students.webp';
+import './DashboardCreativa.css';
+
+const summaryCards = [
+  { key: 'learning_students', label: 'Total Siswa yang Belajar', description: 'Di kelas aktif', icon: GraduationCap, color: 'bg-blue-50 text-blue-700' },
+  { key: 'total_sensei', label: 'Total Sensei', icon: Presentation, color: 'bg-violet-50 text-violet-700' },
+  { key: 'total_programs', label: 'Total Program', icon: Layers, color: 'bg-indigo-50 text-indigo-700' },
+  { key: 'total_batches', label: 'Total Batch', icon: CalendarDays, color: 'bg-amber-50 text-amber-800' },
+  { key: 'total_classes', label: 'Total Kelas', icon: School, color: 'bg-sky-50 text-sky-800' },
+  { key: 'active_students', label: 'Jumlah Siswa Aktif', description: 'Status kepesertaan aktif', icon: Users, color: 'bg-emerald-50 text-emerald-800' },
+];
+
+const learningResources = [
+  { title: 'Struktur Kurikulum', description: 'Course, modul, lesson, dan aktivitas pembelajaran.', path: '/lms/courses' },
+  { title: 'Minato & Marugoto', description: 'Latihan menyimak, membaca, menulis, dan berbicara.', path: '/lms/listening' },
+  { title: 'Latihan Kaiwa', description: 'Simulasi percakapan dan evaluasi berbantuan AI.', path: '/lms/kaiwa' },
+];
+
+const dateFormat = new Intl.DateTimeFormat('id-ID', { dateStyle: 'full' });
+const numberFormat = new Intl.NumberFormat('id-ID');
 
 export default function DashboardCreativa() {
   useSEO({
-    title: "Dashboard LMS & Akademik",
-    description: "Pusat monitoring pembelajaran bahasa Jepang LPK Creativa berbasis Moodle, JF Standard, Minato-Marugoto & Kaiwa AI."
+    title: 'Dashboard LMS & Akademik',
+    description: 'Ringkasan kegiatan belajar bahasa Jepang LPK Creativa.',
   });
 
-  const [timeNow, setTimeNow] = useState(new Date());
-  const [response, setResponse] = useState(null);
+  const [timeNow, setTimeNow] = useState(() => new Date());
+  const [students, setStudents] = useState(null);
+  const [studentError, setStudentError] = useState(false);
+  const [studentAttempt, setStudentAttempt] = useState(0);
   const [lmsStats, setLmsStats] = useState(null);
-  const [error, setError] = useState('');
+  const [summaryError, setSummaryError] = useState(false);
+  const [summaryAttempt, setSummaryAttempt] = useState(0);
 
   useEffect(() => {
-    let active = true;
     const timer = setInterval(() => setTimeNow(new Date()), 60000);
-
-    // Fetch operational stats & LMS academic stats
-    Promise.all([
-      axios.get('/api/dashboard_stats.php').catch(() => ({ data: { status: 'error' } })),
-      fetch('/api/lms_academic.php?action=analytics').then(r => r.json()).catch(() => ({ status: 'error' }))
-    ]).then(([dashRes, lmsRes]) => {
-      if (!active) return;
-      if (dashRes.data?.status === 'success') {
-        setResponse(dashRes.data);
-      }
-      if (lmsRes?.status === 'success') {
-        setLmsStats(lmsRes.stats);
-      }
-    }).catch((err) => {
-      void err;
-      if (active) setError('Gagal memuat data akademik.');
-    });
-
-    return () => {
-      active = false;
-      clearInterval(timer);
-    };
+    return () => clearInterval(timer);
   }, []);
 
-  const greet = () => {
-    const h = timeNow.getHours();
-    return h < 12 ? 'Selamat Pagi' : h < 15 ? 'Selamat Siang' : h < 18 ? 'Selamat Sore' : 'Selamat Malam';
-  };
+  useEffect(() => {
+    const request = new AbortController();
 
-  const data = response?.operational;
+    axios.get('/api/dashboard_stats.php', { signal: request.signal })
+      .then(({ data }) => {
+        if (request.signal.aborted) return;
+        if (data?.status !== 'success' || !Array.isArray(data.students)) {
+          setStudentError(true);
+          return;
+        }
+        setStudents(data.students.slice(0, 5));
+      })
+      .catch(() => {
+        if (!request.signal.aborted) setStudentError(true);
+      });
+
+    return () => request.abort();
+  }, [studentAttempt]);
+
+  useEffect(() => {
+    const request = new AbortController();
+
+    axios.get('/api/lms_academic.php?action=dashboard_summary', { signal: request.signal })
+      .then(({ data }) => {
+        if (request.signal.aborted) return;
+        if (data?.status !== 'success' || !summaryCards.every(({ key }) => Number.isInteger(data.stats?.[key]) && data.stats[key] >= 0)) {
+          setSummaryError(true);
+          return;
+        }
+        setLmsStats(data.stats);
+      })
+      .catch(() => {
+        if (!request.signal.aborted) setSummaryError(true);
+      });
+
+    return () => request.abort();
+  }, [summaryAttempt]);
+
+  const hour = timeNow.getHours();
+  const greeting = hour < 12 ? 'Selamat pagi' : hour < 15 ? 'Selamat siang' : hour < 18 ? 'Selamat sore' : 'Selamat malam';
+  const chartData = lmsStats ? [
+    { name: 'Belajar', label: 'Siswa yang belajar', total: lmsStats.learning_students },
+    { name: 'Sensei', label: 'Total sensei', total: lmsStats.total_sensei },
+    { name: 'Program', label: 'Total program', total: lmsStats.total_programs },
+    { name: 'Batch', label: 'Total batch', total: lmsStats.total_batches },
+    { name: 'Kelas', label: 'Total kelas', total: lmsStats.total_classes },
+    { name: 'Aktif', label: 'Siswa aktif', total: lmsStats.active_students },
+  ] : [];
 
   return (
-    <Layout appearance={{}}>
-      <div className="min-h-screen bg-[#f8fafc] text-slate-800 pb-16">
-        <div className="p-4 md:p-6 lg:p-8 max-w-[1600px] mx-auto space-y-6">
-
-          {/* HERO BANNER - LMS CREATIVA (SLATE/NAVY MATCHING LPK INTENSIF) */}
-          <div className="relative rounded-3xl bg-gradient-to-r from-[#0d2238] via-[#0f2e4d] to-[#143d63] shadow-md overflow-hidden text-white p-6 md:p-8 flex flex-col md:flex-row items-start md:items-center justify-between gap-6 min-h-[170px]">
-
-            {/* Student Uniform Classroom Background Photo on the Right with Mask */}
-            <div
-              className="absolute right-0 top-0 bottom-0 w-full md:w-3/5 opacity-40 md:opacity-90 pointer-events-none bg-right bg-cover"
-              style={{
-                backgroundImage: `url(${bannerStudents})`,
-                maskImage: 'linear-gradient(to right, transparent, black 30%)',
-                WebkitMaskImage: 'linear-gradient(to right, transparent, black 30%)'
-              }}
-            />
-
-            <div className="relative z-10 max-w-2xl">
-              <h1 className="text-2xl md:text-3xl font-extrabold tracking-tight text-white">
-                {greet()}, <span className="text-amber-300">Admin LMS!</span>
+    <Layout appearance="lms-dashboard">
+      <div className="min-h-full bg-[#f3f6fc]">
+        <div className="lms-dashboard mx-auto max-w-[1480px] space-y-6 px-3 py-4 sm:space-y-8 sm:px-6 sm:py-6 xl:px-8">
+          <header className="lms-dashboard-hero">
+            <img src={bannerStudents} alt="" width={1280} height={714} className="lms-dashboard-hero-image" />
+            <div className="relative z-10 max-w-lg">
+              <div className="mb-3 flex items-center gap-2 text-xs font-medium text-blue-100 sm:text-sm">
+                <CalendarDays aria-hidden="true" className="h-4 w-4 shrink-0" />
+                <time>{dateFormat.format(timeNow)}</time>
+              </div>
+              <h1 className="text-[clamp(1.55rem,4.5vw,2.5rem)] font-extrabold leading-tight tracking-tight text-white">
+                {greeting}, <span className="text-blue-200">Admin LMS</span>
               </h1>
             </div>
+          </header>
 
-            <div className="relative z-10 flex items-center gap-4 self-start md:self-center shrink-0">
-              <div className="px-5 py-3 rounded-2xl bg-white/10 backdrop-blur-md border border-white/20 text-center shadow-lg min-w-[130px]">
-                <p className="text-[11px] font-medium text-slate-300 mb-0.5">
-                  {timeNow.toLocaleDateString('id-ID', { weekday: 'long' })}
-                </p>
-                <p className="text-sm font-extrabold text-white">
-                  {timeNow.toLocaleDateString('id-ID', { day: 'numeric', month: 'short', year: 'numeric' })}
-                </p>
+          <section aria-labelledby="lms-summary-heading">
+            <h2 id="lms-summary-heading" className="mb-3 text-lg font-extrabold tracking-tight text-slate-900 sm:mb-4 sm:text-xl">Ringkasan Akademik</h2>
+            {summaryError && (
+              <div role="alert" className="mb-3 flex flex-wrap items-center justify-between gap-x-3 rounded-xl border border-rose-200 bg-rose-50 px-3 py-1.5 text-sm text-rose-800">
+                <p>Ringkasan LMS gagal dimuat.</p>
+                <button
+                  type="button"
+                  className="min-h-11 px-2 font-bold underline underline-offset-2"
+                  onClick={() => {
+                    setSummaryError(false);
+                    setSummaryAttempt(attempt => attempt + 1);
+                  }}
+                >
+                  Coba lagi
+                </button>
               </div>
-              <Link
-                to="/lms/program"
-                className="hidden sm:inline-flex items-center gap-2 px-5 py-3.5 bg-blue-600 hover:bg-blue-500 text-white font-bold text-xs rounded-2xl shadow-lg transition-all"
-              >
-                <Layers className="w-4 h-4" />
-                <span>Kelola Program</span>
-              </Link>
-            </div>
-          </div>
-
-          {error && (
-            <div role="alert" className="p-4 bg-red-50 text-red-700 rounded-2xl border border-red-200 text-sm">
-              {error}
-            </div>
-          )}
-
-          {/* 4 PRIMARY METRIC CARDS (REAL-TIME DB) */}
-          <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-            <div className="bg-white rounded-2xl p-5 border border-slate-200/90 shadow-2xs hover:border-blue-300 transition-all">
-              <div className="flex items-center justify-between">
-                <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400">Total Siswa Intensif</span>
-                <div className="w-9 h-9 rounded-xl bg-blue-50 text-blue-600 flex items-center justify-center font-bold">
-                  <GraduationCap className="w-5 h-5" />
+            )}
+            <dl aria-label="Ringkasan LMS" aria-busy={!lmsStats && !summaryError} className="lms-dashboard-kpis">
+              {summaryCards.map(({ key, label, description, icon: Icon, color }) => (
+                <div key={key} className="flex min-w-0 flex-col rounded-2xl border border-slate-200 bg-white p-3.5 sm:p-4">
+                  <dt className="flex min-h-9 items-center gap-2 text-xs font-semibold leading-4 text-slate-700 sm:text-sm sm:leading-5">
+                    <span aria-hidden="true" className={'grid h-8 w-8 shrink-0 place-items-center rounded-lg ' + color}>
+                      <Icon className="h-[18px] w-[18px]" />
+                    </span>
+                    <span className="min-w-0">{label}</span>
+                  </dt>
+                  <dd className="mt-2.5 text-[1.65rem] font-extrabold leading-none tabular-nums text-slate-950 sm:text-3xl">
+                    {lmsStats ? numberFormat.format(lmsStats[key]) : (summaryError ? '—' : '…')}
+                  </dd>
+                  {description && <dd className="mt-1.5 text-xs leading-4 text-slate-600">{description}</dd>}
                 </div>
-              </div>
-              <div className="text-2xl sm:text-3xl font-black text-slate-900 mt-2">
-                {lmsStats ? lmsStats.active_students : (data?.students ?? '...')}
-              </div>
-              <p className="text-[11px] text-slate-500 mt-1 font-medium">
-                {lmsStats
-                  ? `${lmsStats.enrolled_students ?? 0} siswa terdaftar di rombel kelas`
-                  : 'Memuat data siswa...'}
-              </p>
-            </div>
-
-            <div className="bg-white rounded-2xl p-5 border border-slate-200/90 shadow-2xs hover:border-emerald-300 transition-all">
-              <div className="flex items-center justify-between">
-                <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400">Program & Batch</span>
-                <div className="w-9 h-9 rounded-xl bg-emerald-50 text-emerald-600 flex items-center justify-center font-bold">
-                  <Layers className="w-5 h-5" />
-                </div>
-              </div>
-              <div className="text-2xl sm:text-3xl font-black text-emerald-600 mt-2">
-                {lmsStats ? `${lmsStats.total_programs} / ${lmsStats.active_batches ?? lmsStats.total_batches}` : '...'}
-              </div>
-              <p className="text-[11px] text-emerald-600 mt-1 font-medium">
-                {lmsStats
-                  ? `${lmsStats.total_programs} Program • ${lmsStats.active_batches ?? lmsStats.total_batches} Batch berjalan`
-                  : 'Memuat program & batch...'}
-              </p>
-            </div>
-
-            <div className="bg-white rounded-2xl p-5 border border-slate-200/90 shadow-2xs hover:border-purple-300 transition-all">
-              <div className="flex items-center justify-between">
-                <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400">Rating Percakapan (Kaiwa)</span>
-                <div className="w-9 h-9 rounded-xl bg-purple-50 text-purple-600 flex items-center justify-center font-bold">
-                  <Mic className="w-5 h-5" />
-                </div>
-              </div>
-              <div className="text-2xl sm:text-3xl font-black text-purple-600 mt-2">
-                {lmsStats
-                  ? (lmsStats.total_kaiwa_sessions > 0
-                    ? <>⭐ {Number(lmsStats.avg_kaiwa_rating).toFixed(1)} <span className="text-sm font-normal text-slate-400">/ 5.0</span></>
-                    : <>0.0 <span className="text-sm font-normal text-slate-400">/ 5.0</span></>)
-                  : '...'}
-              </div>
-              <p className="text-[11px] text-purple-600 mt-1 font-medium">
-                {lmsStats
-                  ? (lmsStats.total_kaiwa_sessions > 0
-                    ? `Dari ${lmsStats.total_kaiwa_sessions} sesi percakapan`
-                    : 'Belum ada sesi percakapan')
-                  : 'Memuat evaluasi kaiwa...'}
-              </p>
-            </div>
-
-            <div className="bg-white rounded-2xl p-5 border border-slate-200/90 shadow-2xs hover:border-amber-300 transition-all">
-              <div className="flex items-center justify-between">
-                <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400">Course Completion</span>
-                <div className="w-9 h-9 rounded-xl bg-amber-50 text-amber-600 flex items-center justify-center font-bold">
-                  <Award className="w-5 h-5" />
-                </div>
-              </div>
-              <div className="text-2xl sm:text-3xl font-black text-amber-600 mt-2">
-                {lmsStats ? `${lmsStats.course_completion_rate}%` : '...'}
-              </div>
-              <p className="text-[11px] text-amber-600 mt-1 font-medium">
-                {lmsStats?.completion_label || 'Memuat progres kelas...'}
-              </p>
-            </div>
-          </div>
-
-          {/* 4 CORE BENCHMARK PILLARS (Moodle, JF Standard, Minato-Marugoto, Kaiwa AI) */}
-          <div className="bg-white rounded-3xl p-6 border border-slate-200/90 shadow-2xs space-y-4">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-100 pb-4">
-              <div>
-                <h2 className="text-lg font-black text-slate-900 flex items-center gap-2">
-                  <Sparkles className="w-5 h-5 text-indigo-600" />
-                  4 Pilar Arsitektur & Pedagogi LMS LPK Creativa
-                </h2>
-                <p className="text-xs text-slate-500">
-                  Harmonisasi standar internasional pembelajaran Bahasa Jepang dan integrasi AI generatif context-aware.
-                </p>
-              </div>
-              <span className="text-[11px] font-bold px-3 py-1 rounded-full bg-slate-100 text-slate-600 self-start">
-                Arsitektur v2.0
-              </span>
-            </div>
-
-            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4 pt-2">
-              {/* Pillar 1: Moodle */}
-              <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200/70 hover:bg-slate-100/70 transition-all">
-                <div className="flex items-center gap-2 mb-2">
-                  <span className="w-7 h-7 rounded-lg bg-orange-100 text-orange-700 flex items-center justify-center text-xs font-black">
-                    M
-                  </span>
-                  <h3 className="font-bold text-sm text-slate-900">Moodle LMS Hierarchy</h3>
-                </div>
-                <p className="text-xs text-slate-600 leading-relaxed mb-3">
-                  Hirarki 7 tingkat: Program &rarr; Batch &rarr; Kelas &rarr; Course &rarr; Module &rarr; Lesson &rarr; Activity, Gradebook terbobot, & Activity Completion.
-                </p>
-                <Link to="/lms/courses" className="text-xs font-bold text-blue-600 hover:text-blue-700 inline-flex items-center gap-1">
-                  Buka Hirarki <ArrowRight className="w-3 h-3" />
-                </Link>
-              </div>
-
-              {/* Pillar 2: JF Standard */}
-              <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200/70 hover:bg-slate-100/70 transition-all">
-                <div className="flex items-center gap-2 mb-2">
-                  <span className="w-7 h-7 rounded-lg bg-pink-100 text-pink-700 flex items-center justify-center text-xs font-black">
-                    JF
-                  </span>
-                  <h3 className="font-bold text-sm text-slate-900">Japan Foundation Can-Do</h3>
-                </div>
-                <p className="text-xs text-slate-600 leading-relaxed mb-3">
-                  Deskriptor Can-do A1-C2 / N5-N1. Penguasaan bahasa Jepang komunikatif untuk kehidupan dan dunia kerja di Jepang.
-                </p>
-                <Link to="/lms/can-do" className="text-xs font-bold text-pink-600 hover:text-pink-700 inline-flex items-center gap-1">
-                  Matriks Can-do <ArrowRight className="w-3 h-3" />
-                </Link>
-              </div>
-
-              {/* Pillar 3: Minato + Marugoto */}
-              <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200/70 hover:bg-slate-100/70 transition-all">
-                <div className="flex items-center gap-2 mb-2">
-                  <span className="w-7 h-7 rounded-lg bg-emerald-100 text-emerald-700 flex items-center justify-center text-xs font-black">
-                    MM
-                  </span>
-                  <h3 className="font-bold text-sm text-slate-900">Minato & Marugoto 4 Skills</h3>
-                </div>
-                <p className="text-xs text-slate-600 leading-relaxed mb-3">
-                  Pembelajaran berbasis topik dengan 4 keterampilan makro: Choukai (Listening), Dokkai (Reading), Sakubun (Writing), & Hanashikata.
-                </p>
-                <Link to="/lms/listening" className="text-xs font-bold text-emerald-600 hover:text-emerald-700 inline-flex items-center gap-1">
-                  Hub 4 Makro-Skill <ArrowRight className="w-3 h-3" />
-                </Link>
-              </div>
-
-              {/* Pillar 4: Kaiwa AI */}
-              <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200/70 hover:bg-slate-100/70 transition-all">
-                <div className="flex items-center gap-2 mb-2">
-                  <span className="w-7 h-7 rounded-lg bg-purple-100 text-purple-700 flex items-center justify-center text-xs font-black">
-                    AI
-                  </span>
-                  <h3 className="font-bold text-sm text-slate-900">Kaiwa AI Novelty</h3>
-                </div>
-                <p className="text-xs text-slate-600 leading-relaxed mb-3">
-                  Latihan percakapan voice & text interaktif dengan 8 skenario (Jikoshoukai, Restoran, Kaigo, Wawancara Kerja) + rubrik otomatis 4 pilar.
-                </p>
-                <Link to="/lms/kaiwa" className="text-xs font-bold text-purple-600 hover:text-purple-700 inline-flex items-center gap-1">
-                  Simulasi Percakapan <ArrowRight className="w-3 h-3" />
-                </Link>
-              </div>
-            </div>
-          </div>
-
-          {/* QUICK SHORTCUT MATRIX TO SIDEBAR GROUPS */}
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
-            {/* Group 1: Akademik & Pendaftaran */}
-            <div className="bg-white rounded-3xl p-6 border border-slate-200/90 shadow-2xs space-y-3">
-              <div className="flex items-center gap-2 border-b border-slate-100 pb-3">
-                <GraduationCap className="w-5 h-5 text-blue-600" />
-                <h3 className="font-black text-slate-900 text-sm">Akademik & Rombel</h3>
-              </div>
-              <div className="grid grid-cols-2 gap-2 text-xs">
-                <Link to="/lms/program" className="p-2.5 rounded-xl bg-slate-50 hover:bg-blue-50 hover:text-blue-700 font-semibold transition-all">
-                  • Program Pelatihan
-                </Link>
-                <Link to="/lms/batch" className="p-2.5 rounded-xl bg-slate-50 hover:bg-blue-50 hover:text-blue-700 font-semibold transition-all">
-                  • Batch / Angkatan
-                </Link>
-                <Link to="/lms/siswa" className="p-2.5 rounded-xl bg-slate-50 hover:bg-blue-50 hover:text-blue-700 font-semibold transition-all">
-                  • Data Siswa
-                </Link>
-                <Link to="/access-rights-sensei" className="p-2.5 rounded-xl bg-slate-50 hover:bg-blue-50 hover:text-blue-700 font-semibold transition-all">
-                  • Sensei (Pengajar)
-                </Link>
-                <Link to="/lms/classes" className="p-2.5 rounded-xl bg-slate-50 hover:bg-blue-50 hover:text-blue-700 font-semibold transition-all">
-                  • Kelas & Rombel
-                </Link>
-                <Link to="/lms/enrollment" className="p-2.5 rounded-xl bg-slate-50 hover:bg-blue-50 hover:text-blue-700 font-semibold transition-all">
-                  • Enrollment Siswa
-                </Link>
-              </div>
-            </div>
-
-            {/* Group 2: Kurikulum & Pembelajaran */}
-            <div className="bg-white rounded-3xl p-6 border border-slate-200/90 shadow-2xs space-y-3">
-              <div className="flex items-center gap-2 border-b border-slate-100 pb-3">
-                <BookOpen className="w-5 h-5 text-emerald-600" />
-                <h3 className="font-black text-slate-900 text-sm">Kurikulum & Aktivitas</h3>
-              </div>
-              <div className="grid grid-cols-2 gap-2 text-xs">
-                <Link to="/lms/courses" className="p-2.5 rounded-xl bg-slate-50 hover:bg-emerald-50 hover:text-emerald-700 font-semibold transition-all">
-                  • Course (N5/N4)
-                </Link>
-                <Link to="/lms/modules" className="p-2.5 rounded-xl bg-slate-50 hover:bg-emerald-50 hover:text-emerald-700 font-semibold transition-all">
-                  • Module (Bab Minna)
-                </Link>
-                <Link to="/lms/lessons" className="p-2.5 rounded-xl bg-slate-50 hover:bg-emerald-50 hover:text-emerald-700 font-semibold transition-all">
-                  • Lesson (Topik)
-                </Link>
-                <Link to="/lms/materi" className="p-2.5 rounded-xl bg-slate-50 hover:bg-emerald-50 hover:text-emerald-700 font-semibold transition-all">
-                  • Materi Belajar
-                </Link>
-                <Link to="/lms/can-do" className="p-2.5 rounded-xl bg-slate-50 hover:bg-emerald-50 hover:text-emerald-700 font-semibold transition-all">
-                  • Can-do / Kompetensi
-                </Link>
-                <Link to="/lms/kotoba" className="p-2.5 rounded-xl bg-slate-50 hover:bg-emerald-50 hover:text-emerald-700 font-semibold transition-all">
-                  • Kotoba (Kosakata)
-                </Link>
-              </div>
-            </div>
-
-            {/* Group 3: Penilaian & Analytics */}
-            <div className="bg-white rounded-3xl p-6 border border-slate-200/90 shadow-2xs space-y-3">
-              <div className="flex items-center gap-2 border-b border-slate-100 pb-3">
-                <TrendingUp className="w-5 h-5 text-indigo-600" />
-                <h3 className="font-black text-slate-900 text-sm">Penilaian & Analytics</h3>
-              </div>
-              <div className="grid grid-cols-2 gap-2 text-xs">
-                <Link to="/lms/gradebook" className="p-2.5 rounded-xl bg-slate-50 hover:bg-indigo-50 hover:text-indigo-700 font-semibold transition-all">
-                  • Gradebook Moodle
-                </Link>
-                <Link to="/lms/nilai" className="p-2.5 rounded-xl bg-slate-50 hover:bg-indigo-50 hover:text-indigo-700 font-semibold transition-all">
-                  • Nilai Siswa
-                </Link>
-                <Link to="/lms/activity-completion" className="p-2.5 rounded-xl bg-slate-50 hover:bg-indigo-50 hover:text-indigo-700 font-semibold transition-all">
-                  • Activity Completion
-                </Link>
-                <Link to="/lms/course-completion" className="p-2.5 rounded-xl bg-slate-50 hover:bg-indigo-50 hover:text-indigo-700 font-semibold transition-all">
-                  • Course Completion
-                </Link>
-                <Link to="/lms/analytics-kaiwa" className="p-2.5 rounded-xl bg-slate-50 hover:bg-indigo-50 hover:text-indigo-700 font-semibold transition-all">
-                  • Kaiwa Analytics
-                </Link>
-                <Link to="/lms/laporan-akademik" className="p-2.5 rounded-xl bg-slate-50 hover:bg-indigo-50 hover:text-indigo-700 font-semibold transition-all">
-                  • Laporan Akademik
-                </Link>
-              </div>
-            </div>
-          </div>
-
-          {/* PESERTA INTENSIF TERDAFTAR (STUDENTS TABLE) */}
-          <section className="bg-white rounded-3xl p-6 border border-slate-200/90 shadow-2xs">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-100 pb-4">
-              <div>
-                <h2 className="font-black text-slate-900 text-base">Peserta Intensif Terdaftar di LMS</h2>
-                <p className="text-xs text-slate-500">Daftar siswa yang saat ini sedang menempuh kurikulum bahasa Jepang di LPK Creativa.</p>
-              </div>
-              <Link
-                className="inline-flex items-center gap-1.5 text-xs font-bold text-blue-600 hover:text-blue-700 px-3 py-1.5 rounded-xl bg-blue-50"
-                to="/lms/siswa"
-              >
-                Buka Master Siswa <ArrowRight className="w-3.5 h-3.5" />
-              </Link>
-            </div>
-
-            <div className="overflow-x-auto mt-4">
-              <table className="w-full text-left text-xs">
-                <thead>
-                  <tr className="border-b border-slate-100 text-slate-400 font-bold uppercase tracking-wider text-[10px]">
-                    <th className="py-3 px-3">ID Siswa</th>
-                    <th className="py-3 px-3">Nama Lengkap</th>
-                    <th className="py-3 px-3">Target Level</th>
-                    <th className="py-3 px-3">Batch / Angkatan</th>
-                    <th className="py-3 px-3">Status</th>
-                    <th className="py-3 px-3 text-right">Aksi</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100">
-                  {response?.students && response.students.length > 0 ? (
-                    response.students.slice(0, 8).map((s) => (
-                      <tr key={s.id} className="hover:bg-slate-50 transition-colors">
-                        <td className="py-3 px-3 font-mono font-bold text-slate-600">#{s.id}</td>
-                        <td className="py-3 px-3 font-bold text-slate-900">{s.name}</td>
-                        <td className="py-3 px-3">
-                          <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-blue-50 text-blue-700 border border-blue-200/50">
-                            {s.level || 'JLPT N5 (A1)'}
-                          </span>
-                        </td>
-                        <td className="py-3 px-3 text-slate-600 font-medium">
-                          {s.batch || 'Batch 2026-A'}
-                        </td>
-                        <td className="py-3 px-3">
-                          <span className="inline-flex items-center gap-1 text-emerald-600 font-bold">
-                            <CheckCircle2 className="w-3 h-3" /> Aktif
-                          </span>
-                        </td>
-                        <td className="py-3 px-3 text-right">
-                          <Link
-                            to="/lms/enrollment"
-                            className="text-blue-600 hover:text-blue-700 font-bold text-[11px]"
-                          >
-                            Lihat Rombel
-                          </Link>
-                        </td>
-                      </tr>
-                    ))
-                  ) : (
-                    <tr>
-                      <td colSpan={6} className="py-8 text-center text-slate-400">
-                        Belum ada peserta tersimpan atau data sedang dimuat.
-                      </td>
-                    </tr>
-                  )}
-                </tbody>
-              </table>
-            </div>
+              ))}
+            </dl>
           </section>
 
+          <div className="lms-dashboard-workspace">
+            <section aria-labelledby="lms-chart-heading" className="lms-dashboard-panel">
+              <div className="mb-2">
+                <h2 id="lms-chart-heading" className="text-lg font-extrabold tracking-tight text-slate-900">Statistik Akademik</h2>
+                <p className="mt-0.5 text-xs text-slate-600">Perbandingan enam ringkasan LMS</p>
+              </div>
+              {lmsStats ? (
+                <div role="img" aria-label={'Grafik statistik LMS: ' + chartData.map(({ label, total }) => label + ' ' + numberFormat.format(total)).join(', ')} className="h-56 w-full">
+                  <ResponsiveContainer width="100%" height="100%">
+                    <BarChart data={chartData} margin={{ top: 8, right: 8, left: -20, bottom: 8 }}>
+                      <CartesianGrid vertical={false} stroke="#e8edf5" />
+                      <XAxis dataKey="name" axisLine={false} tickLine={false} tick={{ fill: '#475569', fontSize: 11 }} />
+                      <YAxis allowDecimals={false} axisLine={false} tickLine={false} tick={{ fill: '#64748b', fontSize: 11 }} />
+                      <Tooltip formatter={(value) => [numberFormat.format(value), 'Jumlah']} cursor={{ fill: '#f1f5f9' }} contentStyle={{ borderRadius: 12, border: '1px solid #e2e8f0', boxShadow: '0 4px 12px rgb(15 23 42 / 8%)' }} />
+                      <Bar dataKey="total" fill="#2563eb" radius={[6, 6, 0, 0]} maxBarSize={42} />
+                    </BarChart>
+                  </ResponsiveContainer>
+                </div>
+              ) : (
+                <p role="status" className="grid h-56 place-items-center text-sm text-slate-600">
+                  {summaryError ? 'Statistik akademik belum tersedia.' : 'Memuat statistik akademik…'}
+                </p>
+              )}
+            </section>
+
+            <section aria-labelledby="lms-students-heading" className="lms-dashboard-panel">
+              <div className="flex flex-wrap items-center justify-between gap-x-2">
+                <h2 id="lms-students-heading" className="text-lg font-extrabold tracking-tight text-slate-900">Peserta Terbaru</h2>
+                <Link className="inline-flex min-h-11 shrink-0 items-center gap-1 rounded-lg px-1 text-sm font-bold text-blue-700 hover:text-blue-900" to="/lms/siswa">
+                  Data Siswa <ChevronRight aria-hidden="true" className="h-4 w-4" />
+                </Link>
+              </div>
+
+              {studentError ? (
+                <div role="alert" className="flex flex-wrap items-center justify-between gap-x-2 rounded-xl bg-rose-50 px-3 py-1.5 text-sm text-rose-800">
+                  <p>Daftar peserta gagal dimuat.</p>
+                  <button
+                    type="button"
+                    className="min-h-11 px-2 font-bold underline underline-offset-2"
+                    onClick={() => {
+                      setStudentError(false);
+                      setStudentAttempt(attempt => attempt + 1);
+                    }}
+                  >
+                    Coba lagi
+                  </button>
+                </div>
+              ) : students?.length ? (
+                <ul className="divide-y divide-slate-100">
+                  {students.map((student) => {
+                    const initials = student.name?.trim().split(/\s+/).slice(0, 2).map(part => part[0]).join('').toUpperCase() || '?';
+                    const metadata = [student.id != null ? '#' + student.id : null, student.batch].filter(Boolean).join(' · ');
+                    return (
+                      <li key={student.id} className="flex min-w-0 items-center gap-3 py-2.5">
+                        <span aria-hidden="true" className="grid h-9 w-9 shrink-0 place-items-center rounded-xl bg-blue-50 text-xs font-bold text-blue-800">{initials}</span>
+                        <div className="min-w-0 flex-1">
+                          <p className="break-words text-sm font-semibold leading-5 text-slate-900">{student.name || 'Nama belum diisi'}</p>
+                          {metadata && <p className="break-words text-xs leading-4 text-slate-600">{metadata}</p>}
+                        </div>
+                        {student.level && <span className="max-w-[34%] break-words rounded-md bg-slate-100 px-2 py-1 text-center text-xs font-semibold text-slate-700">{student.level}</span>}
+                      </li>
+                    );
+                  })}
+                </ul>
+              ) : (
+                <p role="status" className="py-5 text-sm text-slate-600">
+                  {students ? 'Belum ada peserta tersimpan.' : 'Memuat peserta terbaru…'}
+                </p>
+              )}
+            </section>
+          </div>
+
+          <details className="lms-dashboard-panel lms-dashboard-resources group">
+            <summary className="flex min-h-11 cursor-pointer list-none items-center justify-between gap-3 text-sm font-bold text-slate-900">
+              Panduan Kurikulum
+              <ChevronDown aria-hidden="true" className="h-4 w-4 shrink-0 text-slate-600 transition-transform group-open:rotate-180" />
+            </summary>
+            <ul className="grid gap-x-5 sm:grid-cols-2">
+              {learningResources.map(({ title, description, path }) => (
+                <li key={path} className="border-t border-slate-100">
+                  <Link to={path} className="flex min-h-11 items-center justify-between gap-3 py-3 text-sm hover:text-blue-800">
+                    <span>
+                      <span className="block font-bold">{title}</span>
+                      <span className="mt-0.5 block text-xs leading-4 text-slate-600">{description}</span>
+                    </span>
+                    <ChevronRight aria-hidden="true" className="h-4 w-4 shrink-0 text-slate-500" />
+                  </Link>
+                </li>
+              ))}
+            </ul>
+          </details>
         </div>
       </div>
     </Layout>

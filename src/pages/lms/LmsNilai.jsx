@@ -1,4 +1,4 @@
-import { useState, useMemo, useEffect, useCallback } from 'react';
+import { Fragment, useState, useMemo, useEffect, useCallback } from 'react';
 import { Link } from 'react-router-dom';
 import axios from 'axios';
 import Layout from '../../components/Layout';
@@ -32,44 +32,62 @@ function getLetterGrade(score) {
 }
 
 export default function LmsNilai() {
+  const [selectedCourseId, setSelectedCourseId] = useState('1');
   const [selectedClassId, setSelectedClassId] = useState('ALL_ENROLLED');
   const [selectedSemester, setSelectedSemester] = useState('Semester Ganjil 2026');
   const [activeTab, setActiveTab] = useState('rekap');
+  const [courses, setCourses] = useState([]);
   const [classes, setClasses] = useState([]);
   const [items, setItems] = useState([]);
   const [studentGrades, setStudentGrades] = useState([]);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState('');
   const [selectedStudentId, setSelectedStudentId] = useState('ALL');
+  const [expandedGradeStudents, setExpandedGradeStudents] = useState(() => new Set());
 
   const fetchRealGrades = useCallback(async (clsId = selectedClassId) => {
     try {
       setLoading(true);
-      const res = await axios.get(`/api/lms_academic.php?action=gradebook&course_id=1&class_id=${encodeURIComponent(clsId)}`);
+      setLoadError('');
+      const res = await axios.get(`/api/lms_academic.php?action=gradebook&course_id=${encodeURIComponent(selectedCourseId)}&class_id=${encodeURIComponent(clsId)}`);
       if (res.data?.status === 'success') {
+        setCourses(res.data.courses || []);
         setClasses(res.data.classes || []);
         setItems(res.data.items || []);
         setStudentGrades(res.data.student_grades || []);
+      } else {
+        setLoadError(res.data?.message || 'Data nilai belum dapat dimuat.');
       }
     } catch (err) {
       console.error('Gagal mengambil nilai dari Gradebook DB:', err);
+      setLoadError(err.response?.data?.message || 'Gagal memuat data nilai. Coba muat ulang halaman.');
+      setStudentGrades([]);
     } finally {
       setLoading(false);
     }
-  }, [selectedClassId]);
+  }, [selectedClassId, selectedCourseId]);
 
   useEffect(() => {
     fetchRealGrades(selectedClassId);
   }, [selectedClassId, fetchRealGrades]);
+
+  useEffect(() => {
+    if (courses.length && !courses.some(course => String(course.id) === String(selectedCourseId))) {
+      setSelectedCourseId(String(courses[0].id));
+    }
+  }, [courses, selectedCourseId]);
 
   const studentSummaries = useMemo(() => {
     return studentGrades.map((st, idx) => {
       const avg = st.final_grade !== null ? Number(st.final_grade) : null;
       return {
         id: st.student_id,
+        key: `${st.student_id}:${st.class_id ?? 'none'}`,
         no: idx + 1,
         studentId: st.nis || `TGCJ-${st.student_id}`,
         name: st.student_name,
         classRoom: st.class_name || '-',
+        classId: st.class_id === null || st.class_id === undefined ? null : Number(st.class_id),
         level: st.level || 'N5',
         batch: st.batch || '-',
         avatar: getAvatarFromEmail(st.email, st.student_name),
@@ -85,9 +103,8 @@ export default function LmsNilai() {
   }, [studentGrades]);
 
   const activeStudent = useMemo(() => {
-    if (studentSummaries.length === 0) return null;
-    if (selectedStudentId === 'ALL') return studentSummaries[0];
-    return studentSummaries.find((s) => String(s.id) === String(selectedStudentId)) || studentSummaries[0];
+    if (studentSummaries.length === 0 || selectedStudentId === 'ALL') return null;
+    return studentSummaries.find((s) => s.key === selectedStudentId) || studentSummaries[0];
   }, [studentSummaries, selectedStudentId]);
 
   const topCardMetrics = useMemo(() => {
@@ -136,8 +153,8 @@ export default function LmsNilai() {
     [items]
   );
 
-  const gradeGroups = useMemo(() => {
-    const s = activeStudent?.scores || {};
+  const gradeGroupsForStudent = useCallback((student) => {
+    const s = student?.scores || {};
     const defs = [
       { id: 'tugas', title: 'Tugas Harian & Sakubun', weight: weightOf('tugas', 20), iconBg: 'bg-blue-500', icon: BookOpen },
       { id: 'quiz', title: 'Quiz Evaluasi', weight: weightOf('quiz', 20), iconBg: 'bg-purple-500', icon: FileText },
@@ -158,9 +175,31 @@ export default function LmsNilai() {
         status: numeric !== null ? 'Tercatat di Gradebook' : 'Belum Ada Nilai'
       };
     });
-  }, [activeStudent, weightOf]);
+  }, [weightOf]);
+
+  const gradeGroups = useMemo(
+    () => activeStudent ? gradeGroupsForStudent(activeStudent) : [],
+    [activeStudent, gradeGroupsForStudent]
+  );
+
+  const detailStudents = useMemo(() => {
+    if (selectedStudentId === 'ALL') return studentSummaries;
+    return activeStudent ? [activeStudent] : [];
+  }, [activeStudent, selectedStudentId, studentSummaries]);
+
+  const toggleGradeStudent = (studentKey) => {
+    setExpandedGradeStudents((current) => {
+      const next = new Set(current);
+      if (next.has(studentKey)) next.delete(studentKey);
+      else next.add(studentKey);
+      return next;
+    });
+  };
 
   const classComparison = useMemo(() => {
+    const comparisonStudents = activeStudent?.classId
+      ? studentGrades.filter((student) => Number(student.class_id) === activeStudent.classId)
+      : [];
     const comps = [
       { key: 'tugas', title: 'Tugas Harian' },
       { key: 'quiz', title: 'Quiz Evaluasi' },
@@ -169,16 +208,16 @@ export default function LmsNilai() {
       { key: 'ukom', title: 'Ujian Kompetensi' }
     ];
     return comps.map((c) => {
-      const vals = studentGrades
+      const vals = comparisonStudents
         .map((st) => st.scores?.[c.key])
         .filter((v) => v !== null && v !== undefined)
         .map(Number);
-      const classAvg = vals.length > 0 ? Math.round(vals.reduce((a, b) => a + b, 0) / vals.length) : 0;
-      const highest = vals.length > 0 ? Math.max(...vals) : 0;
+      const classAvg = vals.length > 0 ? Math.round(vals.reduce((a, b) => a + b, 0) / vals.length) : null;
+      const highest = vals.length > 0 ? Math.max(...vals) : null;
       const studentVal =
         activeStudent?.scores?.[c.key] !== null && activeStudent?.scores?.[c.key] !== undefined
           ? Number(activeStudent.scores[c.key])
-          : 0;
+          : null;
       return { title: c.title, student: studentVal, classAvg, highest };
     });
   }, [studentGrades, activeStudent]);
@@ -216,15 +255,29 @@ export default function LmsNilai() {
                 <ChevronRight className="w-3.5 h-3.5 text-slate-300" />
                 <span className="text-blue-600 font-semibold">Nilai Siswa</span>
               </div>
-              <h1 className="text-2xl md:text-3xl font-extrabold text-slate-900 tracking-tight">
-                Nilai Siswa (Terhubung Gradebook MySQL)
-              </h1>
               <p className="text-xs md:text-sm text-slate-500 mt-0.5">
                 Seluruh nilai otomatis ditarik dari Tugas, Quiz, Kaiwa AI, Presensi, dan UKOM per kelas terdaftar.
               </p>
             </div>
 
             <div className="flex items-center gap-2.5 flex-wrap">
+              {courses.length > 0 && (
+                <div className="relative">
+                  <select
+                    value={selectedCourseId}
+                    onChange={(e) => {
+                      setSelectedCourseId(e.target.value);
+                      setSelectedClassId('ALL_ENROLLED');
+                      setSelectedStudentId('ALL');
+                    }}
+                    aria-label="Pilih kurikulum"
+                    className="bg-white border border-slate-200 rounded-xl px-3.5 py-2 text-xs font-bold text-slate-700 outline-none cursor-pointer pr-7 appearance-none shadow-xs hover:border-blue-400 transition-all"
+                  >
+                    {courses.map(course => <option key={course.id} value={String(course.id)}>{course.title}</option>)}
+                  </select>
+                  <ChevronDown className="w-3.5 h-3.5 text-slate-400 absolute right-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                </div>
+              )}
               {studentSummaries.length > 0 && (
                 <div className="relative">
                   <select
@@ -234,7 +287,7 @@ export default function LmsNilai() {
                   >
                     <option value="ALL">Semua Siswa Kelas</option>
                     {studentSummaries.map((s) => (
-                      <option key={s.id} value={s.id}>
+                        <option key={s.key} value={s.key}>
                         {s.name} ({s.classRoom})
                       </option>
                     ))}
@@ -252,7 +305,7 @@ export default function LmsNilai() {
                   }}
                   className="bg-white border border-slate-200 rounded-xl px-3.5 py-2 text-xs font-bold text-slate-700 outline-none cursor-pointer pr-7 appearance-none shadow-xs hover:border-blue-400 transition-all"
                 >
-                  <option value="ALL_ENROLLED">Semua Kelas Terdaftar</option>
+                  <option value="ALL_ENROLLED">Semua Kelas pada Kurikulum Terpilih</option>
                   {classes.map((c) => (
                     <option key={c.id} value={String(c.id)}>
                       {c.name} ({c.enrolled_count} siswa)
@@ -433,6 +486,8 @@ export default function LmsNilai() {
 
               {loading ? (
                 <div className="p-10 text-center text-xs text-slate-400">Memuat rekap nilai dari database...</div>
+              ) : loadError ? (
+                <div role="alert" className="p-10 text-center text-sm text-rose-700">{loadError}</div>
               ) : studentSummaries.length === 0 ? (
                 <div className="p-12 text-center flex flex-col items-center justify-center">
                   <div className="w-14 h-14 rounded-2xl bg-blue-50 text-blue-600 flex items-center justify-center mb-3">
@@ -468,7 +523,7 @@ export default function LmsNilai() {
                     </thead>
                     <tbody className="divide-y divide-slate-100 font-medium text-slate-700">
                       {studentSummaries.map((s) => (
-                        <tr key={`${s.id}-${s.classRoom}`} className="hover:bg-slate-50/70 transition-colors">
+                        <tr key={s.key} className="hover:bg-slate-50/70 transition-colors">
                           <td className="py-3 px-4 text-center font-bold text-slate-400">{s.no}</td>
                           <td className="py-3 px-4">
                             <div className="flex items-center gap-2.5">
@@ -505,7 +560,7 @@ export default function LmsNilai() {
                           <td className="py-3 px-4 text-right pr-6">
                             <button
                               onClick={() => {
-                                setSelectedStudentId(String(s.id));
+                                setSelectedStudentId(s.key);
                                 setActiveTab('rincian');
                               }}
                               className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-blue-50 hover:bg-blue-100 text-blue-700 font-bold text-xs border border-blue-200/80 transition cursor-pointer"
@@ -526,6 +581,28 @@ export default function LmsNilai() {
           {/* TAB 2: RINCIAN NILAI */}
           {activeTab === 'rincian' && (
             <div className="bg-white rounded-3xl border border-slate-200/80 shadow-xs overflow-hidden">
+              {!detailStudents.length ? (
+                <div className="p-10 text-center">
+                  <h3 className="font-bold text-slate-800">Pilih siswa untuk melihat lembar nilai rinci</h3>
+                  <p className="mt-1 text-sm text-slate-500">Gunakan pilihan siswa di bagian atas, atau pilih “Lihat Lembar Nilai” dari tabel rekap.</p>
+                </div>
+              ) : (
+              <>
+              <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3">
+                <p className="text-xs font-semibold text-slate-500">{detailStudents.length} siswa · buka nama siswa untuk melihat rinciannya</p>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setExpandedGradeStudents(new Set(detailStudents.map((student) => student.key)))}
+                    className="min-h-9 rounded-lg border border-blue-200 bg-blue-50 px-3 text-xs font-bold text-blue-700 hover:bg-blue-100"
+                  >Buka semua</button>
+                  <button
+                    type="button"
+                    onClick={() => setExpandedGradeStudents(new Set())}
+                    className="min-h-9 rounded-lg border border-slate-200 bg-white px-3 text-xs font-bold text-slate-600 hover:bg-slate-50"
+                  >Tutup semua</button>
+                </div>
+              </div>
               <div className="overflow-x-auto">
                 <table className="w-full text-left text-xs">
                   <thead className="bg-slate-50/80 border-b border-slate-200 text-slate-500 font-bold uppercase tracking-wider text-[11px]">
@@ -539,45 +616,74 @@ export default function LmsNilai() {
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100 font-medium text-slate-700">
-                    {gradeGroups.map((row) => (
-                      <tr
-                        key={row.id}
-                        onClick={() => handleShowDetail(row)}
-                        className="hover:bg-blue-50/40 transition-colors cursor-pointer"
-                      >
-                        <td className="py-3.5 px-4 text-center font-bold text-slate-400">{row.no}</td>
-                        <td className="py-3.5 px-4">
-                          <div className="flex items-center gap-2.5">
-                            <div className={`w-7 h-7 rounded-lg ${row.iconBg} text-white flex items-center justify-center shadow-xs`}>
-                              <row.icon className="w-3.5 h-3.5" />
-                            </div>
-                            <span className="font-extrabold text-slate-900">{row.title}</span>
-                          </div>
-                        </td>
-                        <td className="py-3.5 px-4 text-center font-black text-slate-900">{row.score}</td>
-                        <td className="py-3.5 px-4 text-center text-slate-500">{row.weight}%</td>
-                        <td className="py-3.5 px-4 text-center font-bold text-blue-700">{row.finalScore}</td>
-                        <td className="py-3.5 px-4 text-center">
-                          <span
-                            className={`px-2.5 py-0.5 text-[11px] font-bold rounded-full border ${row.score !== '-'
-                                ? 'bg-emerald-50 text-emerald-600 border-emerald-200/60'
-                                : 'bg-slate-50 text-slate-400 border-slate-200'
-                              }`}
+                    {detailStudents.map((student) => <Fragment key={student.key}>
+                      <tr className="bg-slate-50/80">
+                        <td colSpan={6} className="px-4 py-2.5">
+                          <button
+                            type="button"
+                            aria-expanded={expandedGradeStudents.has(student.key)}
+                            onClick={() => toggleGradeStudent(student.key)}
+                            className="flex min-h-9 w-full items-center justify-between gap-3 text-left"
                           >
-                            {row.status}
-                          </span>
+                            <span>
+                              <span className="font-extrabold text-slate-900">{student.name}</span>
+                              <span className="ml-2 font-semibold text-slate-500">{student.classRoom} · {student.studentId}</span>
+                            </span>
+                            <span className="flex shrink-0 items-center gap-2 text-[11px] font-bold text-blue-700">
+                              {expandedGradeStudents.has(student.key) ? 'Tutup' : 'Buka'}
+                              <ChevronDown className={`h-4 w-4 transition-transform ${expandedGradeStudents.has(student.key) ? 'rotate-180' : ''}`} />
+                            </span>
+                          </button>
                         </td>
                       </tr>
-                    ))}
+                      {expandedGradeStudents.has(student.key) && gradeGroupsForStudent(student).map((row) => (
+                        <tr
+                          key={`${student.key}-${row.id}`}
+                          onClick={() => handleShowDetail(row)}
+                          className="hover:bg-blue-50/40 transition-colors cursor-pointer"
+                        >
+                          <td className="py-3.5 px-4 text-center font-bold text-slate-400">{row.no}</td>
+                          <td className="py-3.5 px-4">
+                            <div className="flex items-center gap-2.5">
+                              <div className={`w-7 h-7 rounded-lg ${row.iconBg} text-white flex items-center justify-center shadow-xs`}>
+                                <row.icon className="w-3.5 h-3.5" />
+                              </div>
+                              <span className="font-extrabold text-slate-900">{row.title}</span>
+                            </div>
+                          </td>
+                          <td className="py-3.5 px-4 text-center font-black text-slate-900">{row.score}</td>
+                          <td className="py-3.5 px-4 text-center text-slate-500">{row.weight}%</td>
+                          <td className="py-3.5 px-4 text-center font-bold text-blue-700">{row.finalScore}</td>
+                          <td className="py-3.5 px-4 text-center">
+                            <span
+                              className={`px-2.5 py-0.5 text-[11px] font-bold rounded-full border ${row.score !== '-'
+                                  ? 'bg-emerald-50 text-emerald-600 border-emerald-200/60'
+                                  : 'bg-slate-50 text-slate-400 border-slate-200'
+                                }`}
+                            >
+                              {row.status}
+                            </span>
+                          </td>
+                        </tr>
+                      ))}
+                    </Fragment>)}
                   </tbody>
                 </table>
               </div>
+              </>
+              )}
             </div>
           )}
 
           {/* TAB 3: GRAFIK */}
           {activeTab === 'grafik' && (
             <div className="bg-white rounded-3xl border border-slate-200/80 p-6 md:p-8 shadow-xs space-y-6">
+              {!activeStudent ? (
+                <div className="py-8 text-center">
+                  <h3 className="font-bold text-slate-800">Pilih siswa untuk melihat grafik nilai</h3>
+                  <p className="mt-1 text-sm text-slate-500">Grafik menampilkan nilai per komponen untuk satu siswa.</p>
+                </div>
+              ) : <>
               <div className="flex items-center justify-between">
                 <div>
                   <h3 className="text-base font-bold text-slate-900">
@@ -605,12 +711,19 @@ export default function LmsNilai() {
                   );
                 })}
               </div>
+              </>}
             </div>
           )}
 
           {/* TAB 4: PERBANDINGAN */}
           {activeTab === 'perbandingan' && (
             <div className="bg-white rounded-3xl border border-slate-200/80 p-6 md:p-8 shadow-xs space-y-6">
+              {!activeStudent ? (
+                <div className="py-8 text-center">
+                  <h3 className="font-bold text-slate-800">Pilih siswa untuk melihat perbandingan kelas</h3>
+                  <p className="mt-1 text-sm text-slate-500">Perbandingan menggunakan nilai siswa tersebut dan rata-rata teman sekelasnya.</p>
+                </div>
+              ) : <>
               <div>
                 <h3 className="text-base font-bold text-slate-900">Perbandingan dengan Rata-rata Kelas</h3>
                 <p className="text-xs text-slate-500 mt-0.5">Membandingkan capaian siswa terhadap rata-rata & nilai tertinggi kelas aktif.</p>
@@ -622,15 +735,16 @@ export default function LmsNilai() {
                     <div className="flex items-center justify-between text-xs font-bold">
                       <span className="text-slate-800">{row.title}</span>
                       <span className="text-blue-600">
-                        Siswa: <b>{row.student}</b> / Rata-rata: {row.classAvg} / Tertinggi: {row.highest}
+                        Siswa: <b>{row.student ?? '-'}</b> / Rata-rata: {row.classAvg ?? '-'} / Tertinggi: {row.highest ?? '-'}
                       </span>
                     </div>
                     <div className="w-full h-3 bg-slate-200 rounded-full overflow-hidden flex">
-                      <div className="bg-blue-600 h-full rounded-full transition-all" style={{ width: `${row.student}%` }} />
+                      <div className="bg-blue-600 h-full rounded-full transition-all" style={{ width: `${row.student ?? 0}%` }} />
                     </div>
                   </div>
                 ))}
               </div>
+              </>}
             </div>
           )}
 

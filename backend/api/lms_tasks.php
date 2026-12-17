@@ -2,7 +2,7 @@
 header('Content-Type: application/json; charset=utf-8');
 if($_SERVER['REQUEST_METHOD']==='OPTIONS'){http_response_code(204);exit;}
 require_once __DIR__.'/../config/database.php';require_once __DIR__.'/../services/relationships.php';
-$actor=rs_start($conn);$method=$_SERVER['REQUEST_METHOD'];if($actor['role']==='peserta_intensif')rs_student($conn,$actor);
+$actor=rs_start($conn);$method=$_SERVER['REQUEST_METHOD'];if(rs_learner($actor))rs_student($conn,$actor);
 if($method==='GET'){
  if(isset($_GET['meeting_id']))rs_meeting($conn,$actor,ac_id($_GET['meeting_id']));
  if(isset($_GET['id'])){$task=ac_one($conn,'SELECT * FROM lms_tasks WHERE id=?',[ac_id($_GET['id'])]);if(!$task)ac_fail('Tugas tidak ditemukan.',404);rs_meeting($conn,$actor,(int)$task['meeting_id']);if(($_GET['view']??'')==='file')rs_file('tasks',$task['file_attachment']??'','lms_tasks');}

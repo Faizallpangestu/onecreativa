@@ -1,4 +1,5 @@
-import { useState, useEffect } from "react";
+import { lmsFetch as fetch } from '../../utils/lmsFetch';
+import { useState, useEffect, useCallback } from "react";
 import { useLocation, useNavigate, useSearchParams, Link } from "react-router-dom";
 import Layout from "../../components/Layout";
 import {
@@ -34,22 +35,13 @@ export default function LmsCourses() {
   const [searchParams, setSearchParams] = useSearchParams();
 
   const [courses, setCourses] = useState([]);
-  const [selectedCourseId, setSelectedCourseId] = useState(1);
+  const [selectedCourseId, setSelectedCourseId] = useState(null);
   const [structure, setStructure] = useState(null);
-  const [openModuleIds, setOpenModuleIds] = useState({});
   const [selectedModuleFilter, setSelectedModuleFilter] = useState("all");
   const [loading, setLoading] = useState(true);
 
   // Determine active view mode purely from URL pathname (Sidebar navigation)
-  const activeMode = location.pathname.includes("modules")
-    ? "modules"
-    : location.pathname.includes("lessons")
-      ? "lessons"
-      : "courses";
-
-  useEffect(() => {
-    fetchCourses();
-  }, []);
+  const activeMode = location.pathname.includes("lessons") ? "lessons" : "courses";
 
   // Sync selected course from query param or fallback to first course
   useEffect(() => {
@@ -69,23 +61,24 @@ export default function LmsCourses() {
     }
   }, [selectedCourseId, activeMode]);
 
-  const fetchCourses = async () => {
+  const courseParam = searchParams.get("course_id");
+  const fetchCourses = useCallback(async () => {
     try {
       const res = await fetch("/api/lms_academic.php?action=courses");
       const data = await res.json();
-      if (data.status === "success" && data.data?.length > 0) {
+      if (data.status === "success" && Array.isArray(data.data)) {
         setCourses(data.data);
-        const courseIdParam = searchParams.get("course_id");
-        if (courseIdParam) {
-          setSelectedCourseId(parseInt(courseIdParam, 10));
-        } else {
-          setSelectedCourseId(data.data[0].id);
-        }
+        setSelectedCourseId(previous => data.data.find(course => String(course.id) === courseParam)?.id
+          ?? data.data.find(course => course.id === previous)?.id ?? data.data[0]?.id ?? null);
       }
     } catch (err) {
       console.error(err);
     }
-  };
+  }, [courseParam]);
+
+  useEffect(() => {
+    void fetchCourses();
+  }, [fetchCourses]);
 
   const fetchCourseStructure = async (courseId) => {
     try {
@@ -94,12 +87,6 @@ export default function LmsCourses() {
       const data = await res.json();
       if (data.status === "success") {
         setStructure(data);
-        // By default, expand all modules on modules or lessons view
-        if (data.modules?.length > 0) {
-          const allOpen = {};
-          data.modules.forEach(m => { allOpen[m.id] = true; });
-          setOpenModuleIds(allOpen);
-        }
       }
     } catch (err) {
       console.error(err);
@@ -116,10 +103,6 @@ export default function LmsCourses() {
     newParams.delete("module_id");
     setSelectedModuleFilter("all");
     setSearchParams(newParams, { replace: true });
-  };
-
-  const toggleModule = (id) => {
-    setOpenModuleIds(prev => ({ ...prev, [id]: !prev[id] }));
   };
 
   // --- COURSE CRUD ---
@@ -196,7 +179,7 @@ export default function LmsCourses() {
           } else {
             Swal.fire("Gagal", json.message || "Gagal menyimpan course", "error");
           }
-        } catch (e) {
+        } catch {
           Swal.fire("Error", "Gagal menghubungi server", "error");
         }
       }
@@ -280,7 +263,7 @@ export default function LmsCourses() {
           } else {
             Swal.fire("Gagal", json.message || "Gagal menyimpan course", "error");
           }
-        } catch (e) {
+        } catch {
           Swal.fire("Error", "Gagal menghubungi server", "error");
         }
       }
@@ -312,165 +295,7 @@ export default function LmsCourses() {
           } else {
             Swal.fire("Gagal", json.message || "Gagal menghapus course", "error");
           }
-        } catch (e) {
-          Swal.fire("Error", "Gagal menghubungi server", "error");
-        }
-      }
-    });
-  };
-
-  // --- MODULE / BAB CRUD ---
-  const handleAddModule = () => {
-    Swal.fire({
-      title: "Tambah Modul / Bab Baru",
-      html: `
-        <div style="text-align: left; font-size: 13px; display: flex; flex-direction: column; gap: 8px;">
-          <label style="font-weight: bold;">Course Tujuan</label>
-          <div style="padding: 8px 12px; background: #f1f5f9; border-radius: 8px; font-weight: bold; color: #1e293b;">
-            ${structure?.course?.title || "Course Aktif"}
-          </div>
-
-          <label style="font-weight: bold; margin-top: 6px;">Kode Bab</label>
-          <input id="swal-mod-code" class="swal2-input" style="margin: 0; width: 100%;" placeholder="Kode Bab (misal: BAB-06)" value="BAB-${String(structure?.modules?.length ? structure.modules.length + 1 : 1).padStart(2, '0')}" />
-
-          <label style="font-weight: bold; margin-top: 6px;">Judul Bab</label>
-          <input id="swal-mod-title" class="swal2-input" style="margin: 0; width: 100%;" placeholder="Judul Bab (misal: Bab 6: Makanan & Minuman)" />
-
-          <label style="font-weight: bold; margin-top: 6px;">Deskripsi Pembelajaran</label>
-          <textarea id="swal-mod-desc" class="swal2-textarea" style="margin: 0; width: 100%; height: 70px;" placeholder="Deskripsi tata bahasa dan konteks pembelajaran"></textarea>
-        </div>
-      `,
-      showCancelButton: true,
-      confirmButtonText: "Simpan Bab",
-      cancelButtonText: "Batal",
-      confirmButtonColor: "#2563eb",
-      preConfirm: () => {
-        const module_code = document.getElementById("swal-mod-code").value.trim();
-        const title = document.getElementById("swal-mod-title").value.trim();
-        const description = document.getElementById("swal-mod-desc").value.trim();
-
-        if (!title) {
-          Swal.showValidationMessage("Judul bab wajib diisi!");
-          return false;
-        }
-
-        return {
-          course_id: selectedCourseId,
-          module_code,
-          title,
-          description,
-          sort_order: (structure?.modules?.length || 0) + 1
-        };
-      }
-    }).then(async (res) => {
-      if (res.isConfirmed) {
-        try {
-          const resp = await fetch("/api/lms_academic.php?action=save_module", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify(res.value)
-          });
-          const json = await resp.json();
-          if (json.status === "success") {
-            Swal.fire("Berhasil", "Modul/Bab baru berhasil ditambahkan.", "success");
-            fetchCourseStructure(selectedCourseId);
-          } else {
-            Swal.fire("Gagal", json.message || "Gagal menyimpan modul", "error");
-          }
-        } catch (e) {
-          Swal.fire("Error", "Gagal menghubungi server", "error");
-        }
-      }
-    });
-  };
-
-  const handleEditModule = (mod, e) => {
-    if (e) e.stopPropagation();
-    Swal.fire({
-      title: "Edit Modul / Bab",
-      html: `
-        <div style="text-align: left; font-size: 13px; display: flex; flex-direction: column; gap: 8px;">
-          <label style="font-weight: bold;">Kode Bab</label>
-          <input id="swal-edit-mod-code" class="swal2-input" style="margin: 0; width: 100%;" value="${mod.module_code || ''}" />
-
-          <label style="font-weight: bold; margin-top: 6px;">Judul Bab</label>
-          <input id="swal-edit-mod-title" class="swal2-input" style="margin: 0; width: 100%;" value="${mod.title || ''}" />
-
-          <label style="font-weight: bold; margin-top: 6px;">Deskripsi Pembelajaran</label>
-          <textarea id="swal-edit-mod-desc" class="swal2-textarea" style="margin: 0; width: 100%; height: 70px;">${mod.description || ''}</textarea>
-        </div>
-      `,
-      showCancelButton: true,
-      confirmButtonText: "Simpan Perubahan",
-      cancelButtonText: "Batal",
-      confirmButtonColor: "#2563eb",
-      preConfirm: () => {
-        const module_code = document.getElementById("swal-edit-mod-code").value.trim();
-        const title = document.getElementById("swal-edit-mod-title").value.trim();
-        const description = document.getElementById("swal-edit-mod-desc").value.trim();
-
-        if (!title) {
-          Swal.showValidationMessage("Judul bab wajib diisi!");
-          return false;
-        }
-
-        return {
-          id: mod.id,
-          course_id: selectedCourseId,
-          module_code,
-          title,
-          description,
-          sort_order: mod.sort_order || 1
-        };
-      }
-    }).then(async (res) => {
-      if (res.isConfirmed) {
-        try {
-          const resp = await fetch("/api/lms_academic.php?action=save_module", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify(res.value)
-          });
-          const json = await resp.json();
-          if (json.status === "success") {
-            Swal.fire("Berhasil", "Data modul berhasil diperbarui.", "success");
-            fetchCourseStructure(selectedCourseId);
-          } else {
-            Swal.fire("Gagal", json.message || "Gagal menyimpan modul", "error");
-          }
-        } catch (e) {
-          Swal.fire("Error", "Gagal menghubungi server", "error");
-        }
-      }
-    });
-  };
-
-  const handleDeleteModule = (mod, e) => {
-    if (e) e.stopPropagation();
-    Swal.fire({
-      title: "Hapus Modul / Bab?",
-      text: `Apakah Anda yakin ingin menghapus "${mod.title}" beserta seluruh lesson di dalamnya?`,
-      icon: "warning",
-      showCancelButton: true,
-      confirmButtonText: "Ya, Hapus Bab",
-      cancelButtonText: "Batal",
-      confirmButtonColor: "#dc2626"
-    }).then(async (res) => {
-      if (res.isConfirmed) {
-        try {
-          const resp = await fetch("/api/lms_academic.php?action=delete_module", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ id: mod.id })
-          });
-          const json = await resp.json();
-          if (json.status === "success") {
-            Swal.fire("Dihapus", "Modul berhasil dihapus.", "success");
-            fetchCourseStructure(selectedCourseId);
-          } else {
-            Swal.fire("Gagal", json.message || "Gagal menghapus modul", "error");
-          }
-        } catch (e) {
+        } catch {
           Swal.fire("Error", "Gagal menghubungi server", "error");
         }
       }
@@ -550,7 +375,7 @@ export default function LmsCourses() {
           } else {
             Swal.fire("Gagal", json.message || "Gagal menyimpan lesson", "error");
           }
-        } catch (e) {
+        } catch {
           Swal.fire("Error", "Gagal menghubungi server", "error");
         }
       }
@@ -610,7 +435,7 @@ export default function LmsCourses() {
           } else {
             Swal.fire("Gagal", json.message || "Gagal menyimpan lesson", "error");
           }
-        } catch (e) {
+        } catch {
           Swal.fire("Error", "Gagal menghubungi server", "error");
         }
       }
@@ -641,7 +466,7 @@ export default function LmsCourses() {
           } else {
             Swal.fire("Gagal", json.message || "Gagal menghapus lesson", "error");
           }
-        } catch (e) {
+        } catch {
           Swal.fire("Error", "Gagal menghubungi server", "error");
         }
       }
@@ -674,13 +499,6 @@ export default function LmsCourses() {
   };
 
   const getBannerInfo = () => {
-    if (activeMode === "modules") {
-      return {
-        badge: "Tingkat 4 Hirarki LMS • Modules / Bab Pembelajaran",
-        title: "Modul & Bab Pembelajaran (Minna no Nihongo / Kaigo)",
-        desc: "Pengelompokan materi per Bab: Mengatur materi tata bahasa, kosakata tematik, dan target topik pembelajaran per unit buku."
-      };
-    }
     if (activeMode === "lessons") {
       return {
         badge: "Tingkat 5 Hirarki LMS • Lesson & Can-do Unit",
@@ -824,14 +642,14 @@ export default function LmsCourses() {
                       <button
                         onClick={(e) => {
                           e.stopPropagation();
-                          navigate(`/lms/modules?course_id=${c.id}`);
+                          navigate(`/lms/materi?course_id=${c.id}`);
                         }}
                         className={`w-full py-2.5 px-3 rounded-xl text-xs font-bold transition-all flex items-center justify-center gap-2 cursor-pointer ${isSelected
                             ? "bg-blue-600 text-white hover:bg-blue-700 shadow-sm"
                             : "bg-slate-100 hover:bg-slate-200 text-slate-700"
                           }`}
                       >
-                        <span>Buka Modul / Bab</span>
+                        <span>Buka Bab & Materi</span>
                         <ArrowRight className="w-3.5 h-3.5" />
                       </button>
                     </div>
@@ -856,10 +674,10 @@ export default function LmsCourses() {
                 </div>
                 <div className="flex items-center gap-2">
                   <button
-                    onClick={() => navigate(`/lms/modules?course_id=${selectedCourseId}`)}
+                    onClick={() => navigate(`/lms/materi?course_id=${selectedCourseId}`)}
                     className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-bold text-blue-700 bg-blue-50 hover:bg-blue-100 rounded-xl transition cursor-pointer"
                   >
-                    <span>Kelola Bab di Modul (Bab Minna)</span>
+                    <span>Kelola Bab & Materi</span>
                     <ArrowRight className="w-3.5 h-3.5" />
                   </button>
                 </div>
@@ -872,7 +690,7 @@ export default function LmsCourses() {
                   <p className="text-sm font-semibold text-slate-600">Belum ada Modul/Bab di Course ini</p>
                   <p className="text-xs text-slate-400 mt-1">Mulai tambahkan Bab pertama untuk menyusun kurikulum.</p>
                   <button
-                    onClick={handleAddModule}
+                    onClick={() => navigate(`/lms/materi?course_id=${selectedCourseId}`)}
                     className="mt-3 inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-bold text-white bg-blue-600 hover:bg-blue-700 rounded-xl shadow-xs transition cursor-pointer"
                   >
                     <Plus className="w-3.5 h-3.5" />
@@ -907,188 +725,6 @@ export default function LmsCourses() {
                       </button>
                     </div>
                   ))}
-                </div>
-              )}
-            </div>
-          </div>
-        )}
-
-        {/* ============================================================== */}
-        {/* TAMPILAN 2: KHUSUS MENU MODULE / BAB (SIDEBAR: Module)          */}
-        {/* ============================================================== */}
-        {activeMode === "modules" && (
-          <div className="space-y-6">
-            {/* Control Bar: Dropdown Pilih Course (Bersih, Rapi, Pengganti 3 Kartu Raksasa) */}
-            <div className="bg-white p-4 rounded-3xl border border-slate-200/90 shadow-2xs flex flex-wrap items-center justify-between gap-4">
-              <div className="flex flex-wrap items-center gap-3">
-                <span className="text-xs font-bold text-slate-600 uppercase tracking-wider flex items-center gap-1.5">
-                  <BookOpen className="w-4 h-4 text-blue-600" />
-                  Pilih Course:
-                </span>
-                <select
-                  value={selectedCourseId}
-                  onChange={(e) => handleSelectCourse(e.target.value)}
-                  className="px-3.5 py-2 rounded-xl text-xs font-bold bg-slate-50 hover:bg-slate-100 border border-slate-300 text-slate-800 focus:outline-none focus:ring-2 focus:ring-blue-500 cursor-pointer min-w-[280px]"
-                >
-                  {courses.map((c) => (
-                    <option key={c.id} value={c.id}>
-                      {c.course_code} — {c.title}
-                    </option>
-                  ))}
-                </select>
-                <span className="px-3 py-1 rounded-full text-xs font-bold bg-blue-50 text-blue-700 border border-blue-200">
-                  {structure?.modules?.length || 0} Bab Terdaftar
-                </span>
-              </div>
-
-              <div className="flex items-center gap-2">
-                <button
-                  onClick={handleAddModule}
-                  className="inline-flex items-center gap-1.5 px-4 py-2.5 text-xs font-bold text-white bg-blue-600 hover:bg-blue-700 rounded-xl shadow-md transition cursor-pointer"
-                >
-                  <Plus className="w-4 h-4" />
-                  <span>Tambah Modul / Bab Baru</span>
-                </button>
-              </div>
-            </div>
-
-            {/* Daftar Modul / Bab */}
-            <div className="bg-white rounded-3xl border border-slate-200/90 shadow-2xs p-6 space-y-4">
-              <div className="flex items-center justify-between pb-3 border-b border-slate-100">
-                <div>
-                  <h3 className="text-base font-bold text-slate-900">
-                    Daftar Bab: {structure?.course?.title || "Memuat..."}
-                  </h3>
-                  <p className="text-xs text-slate-500 mt-0.5">
-                    Modul mengelompokkan materi per Bab buku standar (Minna no Nihongo / Kaigo).
-                  </p>
-                </div>
-              </div>
-
-              {loading ? (
-                <div className="py-12 text-center text-slate-400 text-sm">Memuat daftar bab...</div>
-              ) : (structure?.modules?.length || 0) === 0 ? (
-                <div className="py-12 text-center bg-slate-50 rounded-2xl border border-dashed border-slate-200 space-y-2">
-                  <FolderOpen className="w-10 h-10 text-slate-400 mx-auto" />
-                  <p className="text-sm font-bold text-slate-700">Belum ada Bab untuk Course ini</p>
-                  <p className="text-xs text-slate-500 max-w-sm mx-auto">
-                    Course ini masih kosong. Silakan tambahkan Bab pertama untuk menyusun silabus materi.
-                  </p>
-                  <button
-                    onClick={handleAddModule}
-                    className="mt-2 inline-flex items-center gap-1.5 px-4 py-2 text-xs font-bold text-white bg-blue-600 hover:bg-blue-700 rounded-xl shadow-xs transition cursor-pointer"
-                  >
-                    <Plus className="w-3.5 h-3.5" />
-                    <span>+ Tambah Bab Pertama</span>
-                  </button>
-                </div>
-              ) : (
-                <div className="space-y-4">
-                  {structure.modules.map((mod) => {
-                    const isOpen = openModuleIds[mod.id];
-                    return (
-                      <div key={mod.id} className="border border-slate-200 rounded-2xl overflow-hidden transition-all">
-                        {/* Header Bab */}
-                        <div className="w-full flex flex-col sm:flex-row sm:items-center justify-between p-4 bg-slate-50/80 hover:bg-slate-100/70 transition-colors gap-3">
-                          <button
-                            type="button"
-                            onClick={() => toggleModule(mod.id)}
-                            className="flex items-center gap-3 text-left cursor-pointer flex-1"
-                          >
-                            <span className="w-8 h-8 rounded-xl bg-blue-600 text-white font-bold text-xs flex items-center justify-center shrink-0">
-                              {mod.sort_order}
-                            </span>
-                            <div>
-                              <div className="flex items-center gap-2">
-                                <span className="font-mono text-[11px] font-bold text-blue-700 bg-blue-100/70 px-2 py-0.5 rounded">
-                                  {mod.module_code}
-                                </span>
-                                <h4 className="text-sm font-bold text-slate-900">{mod.title}</h4>
-                              </div>
-                              <p className="text-xs text-slate-500 mt-0.5">{mod.description}</p>
-                            </div>
-                          </button>
-
-                          <div className="flex items-center gap-2 self-end sm:self-center shrink-0">
-                            <span className="text-xs font-semibold text-slate-500 px-2">
-                              {mod.lessons?.length || 0} Lesson
-                            </span>
-                            <button
-                              type="button"
-                              onClick={() => handleAddLesson(mod.id)}
-                              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-blue-50 text-blue-700 hover:bg-blue-100 border border-blue-200 text-xs font-bold transition cursor-pointer"
-                              title="Tambah Lesson ke Bab ini"
-                            >
-                              <Plus className="w-3 h-3" />
-                              <span>+ Lesson</span>
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => navigate(`/lms/lessons?course_id=${selectedCourseId}&module_id=${mod.id}`)}
-                              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-indigo-50 text-indigo-700 hover:bg-indigo-100 border border-indigo-200 text-xs font-bold transition cursor-pointer"
-                              title="Lihat Rincian Lesson & Aktivitas"
-                            >
-                              <span>Buka Topik</span>
-                              <ArrowRight className="w-3 h-3" />
-                            </button>
-                            <button
-                              type="button"
-                              onClick={(e) => handleEditModule(mod, e)}
-                              className="p-1.5 rounded-lg bg-white text-slate-600 hover:bg-slate-100 border border-slate-200 transition cursor-pointer"
-                              title="Edit Bab"
-                            >
-                              <Edit2 className="w-3.5 h-3.5" />
-                            </button>
-                            <button
-                              type="button"
-                              onClick={(e) => handleDeleteModule(mod, e)}
-                              className="p-1.5 rounded-lg bg-white text-rose-600 hover:bg-rose-50 border border-rose-200 transition cursor-pointer"
-                              title="Hapus Bab"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => toggleModule(mod.id)}
-                              className="p-1 text-slate-400 hover:text-slate-600 cursor-pointer"
-                            >
-                              {isOpen ? <ChevronDown className="w-4 h-4" /> : <ChevronRight className="w-4 h-4" />}
-                            </button>
-                          </div>
-                        </div>
-
-                        {/* Dropdown Rincian Lesson di dalam Bab */}
-                        {isOpen && (
-                          <div className="p-4 bg-white border-t border-slate-100 space-y-2">
-                            {(!mod.lessons || mod.lessons.length === 0) ? (
-                              <div className="text-xs text-slate-400 py-2 text-center">
-                                Belum ada topik / lesson di dalam bab ini. Klik <strong>+ Lesson</strong> di atas untuk menambahkan.
-                              </div>
-                            ) : (
-                              <div className="divide-y divide-slate-100">
-                                {mod.lessons.map((les) => (
-                                  <div key={les.id} className="py-2.5 first:pt-0 last:pb-0 flex items-center justify-between gap-3 text-xs">
-                                    <div className="flex items-center gap-2">
-                                      <span className="font-mono text-[10px] font-bold text-slate-600 bg-slate-100 px-1.5 py-0.5 rounded">
-                                        {les.lesson_code}
-                                      </span>
-                                      <span className="font-bold text-slate-800">{les.title}</span>
-                                    </div>
-                                    <span className="text-slate-500 italic truncate max-w-md hidden md:inline">
-                                      {les.can_do_statement}
-                                    </span>
-                                    <span className="font-semibold text-slate-400 shrink-0">
-                                      {les.activities?.length || 0} Aktivitas
-                                    </span>
-                                  </div>
-                                ))}
-                              </div>
-                            )}
-                          </div>
-                        )}
-                      </div>
-                    );
-                  })}
                 </div>
               )}
             </div>
@@ -1146,13 +782,6 @@ export default function LmsCourses() {
               </div>
 
               <div className="flex items-center gap-2">
-                <a
-                  href="/lms/can-do"
-                  className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-bold text-indigo-700 bg-indigo-50 hover:bg-indigo-100 rounded-xl transition cursor-pointer"
-                >
-                  <Award className="w-3.5 h-3.5" />
-                  <span>Matriks Can-do JF Standard</span>
-                </a>
                 <button
                   onClick={() => handleAddLesson()}
                   className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-bold text-white bg-blue-600 hover:bg-blue-700 rounded-xl shadow-md transition cursor-pointer"

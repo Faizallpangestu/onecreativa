@@ -11,13 +11,13 @@ import {
 
 function SidebarIcon({ children }) {
   return (
-    <svg viewBox="0 0 24 24" fill="none" className="h-5 w-5">
+    <svg viewBox="0 0 24 24" fill="none" className="h-[18px] w-[18px] shrink-0">
       {children}
     </svg>
   );
 }
 
-export default function Sidebar({ isOpen, setIsOpen, appearance: _appearance }) {
+export default function Sidebar({ isOpen, setIsOpen, appearance: _appearance, hideCollapseButton = false }) {
   const navigate = useNavigate();
   const location = useLocation();
 
@@ -32,6 +32,11 @@ export default function Sidebar({ isOpen, setIsOpen, appearance: _appearance }) 
 
   const [isCollapsed, setIsCollapsed] = useState(false);
   const navRef = useRef(null);
+  const closeButtonRef = useRef(null);
+
+  useEffect(() => {
+    if (hideCollapseButton && isOpen) closeButtonRef.current?.focus();
+  }, [hideCollapseButton, isOpen]);
 
   useEffect(() => {
     sessionStorage.setItem("sidebarExpanded", JSON.stringify(expandedMenus));
@@ -570,7 +575,7 @@ export default function Sidebar({ isOpen, setIsOpen, appearance: _appearance }) 
   // ==================== SIDEBAR ADMIN LMS ====================
   const adminLmsGroups = [
     {
-      category: "",
+      category: "PORTAL AKADEMIK",
       items: [
         {
           label: "Dashboard LMS",
@@ -581,286 +586,59 @@ export default function Sidebar({ isOpen, setIsOpen, appearance: _appearance }) 
             </SidebarIcon>
           ),
         },
-      ]
-    },
-    {
-      category: "AKADEMIK",
-      items: [
         {
-          label: "Program",
-          path: "/lms/program",
-          icon: (
-            <SidebarIcon>
-              <path d="M12 2L2 7l10 5 10-5-10-5zM2 17l10 5 10-5M2 12l10 5 10-5" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
-            </SidebarIcon>
-          ),
-        },
-        {
-          label: "Batch (Angkatan)",
-          path: "/lms/batch",
-          icon: (
-            <SidebarIcon>
-              <rect x="3" y="4" width="18" height="18" rx="2" stroke="currentColor" strokeWidth="1.8" />
-              <path d="M16 2v4M8 2v4M3 10h18" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" />
-            </SidebarIcon>
-          ),
-        },
-        {
-          label: "Data Siswa",
-          path: "/lms/siswa",
+          label: "Akademik & Siswa",
           icon: (
             <SidebarIcon>
               <path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
               <circle cx="9" cy="7" r="4" stroke="currentColor" strokeWidth="1.8" />
+              <path d="M23 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" />
             </SidebarIcon>
           ),
+          subItems: [
+            { label: "Program", path: "/lms/program" },
+            { label: "Batch (Angkatan)", path: "/lms/batch" },
+            { label: "Data Siswa", path: "/lms/siswa" },
+            { label: "Sensei (Pengajar)", path: "/lms/sensei" },
+            { label: "Kelas & Rombel", path: "/lms/classes" },
+            { label: "Siswa Aktif per Kelas", path: "/lms/enrollment" },
+            { label: "Absensi Siswa", path: "/lms/absensi" },
+          ],
         },
         {
-          label: "Sensei (Pengajar)",
-          path: "/lms/sensei",
-          icon: (
-            <SidebarIcon>
-              <path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
-              <circle cx="9" cy="7" r="4" stroke="currentColor" strokeWidth="1.8" />
-              <path d="M22 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" />
-            </SidebarIcon>
-          ),
-        },
-        {
-          label: "Kelas & Rombel",
-          path: "/lms/classes",
-          icon: (
-            <SidebarIcon>
-              <rect x="3" y="3" width="7" height="7" rx="1.5" stroke="currentColor" strokeWidth="1.8" />
-              <rect x="14" y="3" width="7" height="7" rx="1.5" stroke="currentColor" strokeWidth="1.8" />
-              <rect x="14" y="14" width="7" height="7" rx="1.5" stroke="currentColor" strokeWidth="1.8" />
-              <rect x="3" y="14" width="7" height="7" rx="1.5" stroke="currentColor" strokeWidth="1.8" />
-            </SidebarIcon>
-          ),
-        },
-        {
-          label: "Enrollment Siswa",
-          path: "/lms/enrollment",
-          icon: (
-            <SidebarIcon>
-              <path d="M16 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
-              <circle cx="8.5" cy="7" r="4" stroke="currentColor" strokeWidth="1.8" />
-              <polyline points="17 11 19 13 23 9" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
-            </SidebarIcon>
-          ),
-        },
-      ]
-    },
-    {
-      category: "KURIKULUM",
-      items: [
-        {
-          label: "Course",
-          path: "/lms/courses",
+          label: "Kurikulum & Materi",
           icon: (
             <SidebarIcon>
               <path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
               <path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
             </SidebarIcon>
           ),
+          subItems: [
+            { label: "Kurikulum", path: "/lms/courses" },
+            { label: "Bab & Materi", path: "/lms/materi" },
+          ],
         },
         {
-          label: "Module (Bab Minna)",
-          path: "/lms/modules",
+          label: "Pembelajaran & Ujian",
           icon: (
             <SidebarIcon>
-              <rect x="3" y="4" width="18" height="16" rx="2" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
-              <line x1="7" y1="8" x2="17" y2="8" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" />
-              <line x1="7" y1="12" x2="17" y2="12" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" />
-              <line x1="7" y1="16" x2="13" y2="16" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" />
+              <circle cx="12" cy="8" r="6" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
+              <polyline points="8.5 13 7 22 12 19 17 22 15.5 13" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
             </SidebarIcon>
           ),
+          subItems: [
+            { label: "Agenda Program", path: "/lms/agenda" },
+            { label: "Jadwal Pertemuan Kelas", path: "/sensei/agenda" },
+            { label: "Kalender Kelas", path: "/lms/kalender" },
+            { label: "Tugas", path: "/lms/tugas" },
+            { label: "Quiz", path: "/lms/quiz" },
+            { label: "Ujian Kompetensi", path: "/lms/ukom" },
+            { label: "Latihan Kosakata", path: "/lms/kotoba" },
+            { label: "Percakapan (Kaiwa)", path: "/lms/kaiwa", badge: "AI" },
+          ],
         },
         {
-          label: "Lesson (Topik)",
-          path: "/lms/lessons",
-          icon: (
-            <SidebarIcon>
-              <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
-              <polyline points="14 2 14 8 20 8" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
-            </SidebarIcon>
-          ),
-        },
-        {
-          label: "Materi Pembelajaran",
-          path: "/lms/materi",
-          icon: (
-            <SidebarIcon>
-              <path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
-              <path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
-            </SidebarIcon>
-          ),
-        },
-        {
-          label: "Learning Path",
-          path: "/lms/learning-path",
-          icon: (
-            <SidebarIcon>
-              <circle cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="1.8" />
-              <polygon points="16.24 7.76 14.12 14.12 7.76 16.24 9.88 9.88 16.24 7.76" stroke="currentColor" strokeWidth="1.8" strokeLinejoin="round" />
-            </SidebarIcon>
-          ),
-        },
-        {
-          label: "Can-do / Kompetensi",
-          path: "/lms/can-do",
-          icon: (
-            <SidebarIcon>
-              <path d="M22 11.08V12a10 10 0 1 1-5.93-9.14" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
-              <polyline points="22 4 12 14.01 9 11.01" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
-            </SidebarIcon>
-          ),
-        },
-      ]
-    },
-    {
-      category: "PEMBELAJARAN",
-      items: [
-        {
-          label: "Agenda",
-          path: "/lms/agenda",
-          icon: (
-            <SidebarIcon>
-              <path d="M19 4H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V6a2 2 0 0 0-2-2z" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
-              <line x1="16" y1="2" x2="16" y2="6" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
-              <line x1="8" y1="2" x2="8" y2="6" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
-              <line x1="3" y1="10" x2="21" y2="10" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
-            </SidebarIcon>
-          ),
-        },
-        {
-          label: "Kalender",
-          path: "/lms/kalender",
-          icon: (
-            <SidebarIcon>
-              <rect x="3" y="4" width="18" height="18" rx="2" stroke="currentColor" strokeWidth="1.8" />
-              <line x1="16" y1="2" x2="16" y2="6" stroke="currentColor" strokeWidth="1.8" />
-              <line x1="8" y1="2" x2="8" y2="6" stroke="currentColor" strokeWidth="1.8" />
-              <line x1="3" y1="10" x2="21" y2="10" stroke="currentColor" strokeWidth="1.8" />
-            </SidebarIcon>
-          ),
-        },
-        {
-          label: "Tugas",
-          path: "/lms/tugas",
-          icon: (
-            <SidebarIcon>
-              <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
-              <polyline points="14 2 14 8 20 8" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
-            </SidebarIcon>
-          ),
-        },
-        {
-          label: "Quiz",
-          path: "/lms/quiz",
-          icon: (
-            <SidebarIcon>
-              <circle cx="12" cy="8" r="7" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
-              <polyline points="8.21 13.89 7 23 12 20 17 23 15.79 13.88" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
-            </SidebarIcon>
-          ),
-        },
-        {
-          label: "Ujian Kompetensi",
-          path: "/lms/ukom",
-          icon: (
-            <SidebarIcon>
-              <path d="M22 11.08V12a10 10 0 1 1-5.93-9.14" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
-              <polyline points="22 4 12 14.01 9 11.01" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
-            </SidebarIcon>
-          ),
-        },
-        {
-          label: "Kotoba (Kosakata)",
-          path: "/lms/kotoba",
-          icon: (
-            <SidebarIcon>
-              <circle cx="12" cy="12" r="10" fill="currentColor" fillOpacity="0.12" stroke="currentColor" strokeWidth="1.5" />
-              <text x="12" y="16" textAnchor="middle" fill="currentColor" fontSize="11" fontWeight="bold" fontFamily="sans-serif">あ</text>
-            </SidebarIcon>
-          ),
-        },
-        {
-          label: "Percakapan (Kaiwa) ⭐",
-          path: "/lms/kaiwa",
-          highlight: true,
-          icon: (
-            <SidebarIcon>
-              <path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
-              <path d="M19 10v2a7 7 0 0 1-14 0v-2" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
-              <line x1="12" y1="19" x2="12" y2="23" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
-              <line x1="8" y1="23" x2="16" y2="23" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
-            </SidebarIcon>
-          ),
-        },
-      ]
-    },
-    {
-      category: "PENILAIAN",
-      items: [
-        {
-          label: "Gradebook",
-          path: "/lms/gradebook",
-          icon: (
-            <SidebarIcon>
-              <path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
-              <path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
-              <line x1="9" y1="7" x2="16" y2="7" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" />
-              <line x1="9" y1="11" x2="16" y2="11" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" />
-            </SidebarIcon>
-          ),
-        },
-        {
-          label: "Nilai Siswa",
-          path: "/lms/nilai",
-          icon: (
-            <SidebarIcon>
-              <path d="M18 20V10M12 20V4M6 20v-6" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
-            </SidebarIcon>
-          ),
-        },
-        {
-          label: "Kompetensi Siswa",
-          path: "/lms/kompetensi-nilai",
-          icon: (
-            <SidebarIcon>
-              <polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
-            </SidebarIcon>
-          ),
-        },
-        {
-          label: "Activity Completion",
-          path: "/lms/activity-completion",
-          icon: (
-            <SidebarIcon>
-              <polyline points="9 11 12 14 22 4" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
-              <path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
-            </SidebarIcon>
-          ),
-        },
-        {
-          label: "Course Completion",
-          path: "/lms/course-completion",
-          icon: (
-            <SidebarIcon>
-              <circle cx="12" cy="8" r="6" stroke="currentColor" strokeWidth="1.8" />
-              <path d="M15.477 12.89 17 22l-5-3-5 3 1.523-9.11" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
-            </SidebarIcon>
-          ),
-        },
-      ]
-    },
-    {
-      category: "ANALYTICS",
-      items: [
-        {
-          label: "Progress Siswa",
-          path: "/lms/analytics-siswa",
+          label: "Nilai & Analitik",
           icon: (
             <SidebarIcon>
               <line x1="18" y1="20" x2="18" y2="10" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
@@ -868,123 +646,45 @@ export default function Sidebar({ isOpen, setIsOpen, appearance: _appearance }) 
               <line x1="6" y1="20" x2="6" y2="14" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
             </SidebarIcon>
           ),
+          subItems: [
+            { label: "Kelola Nilai", path: "/lms/gradebook" },
+            { label: "Rekap Nilai Siswa", path: "/lms/nilai-siswa" },
+            { label: "Progress Siswa", path: "/lms/analytics-siswa" },
+            { label: "Progress Kelas", path: "/lms/analytics-kelas" },
+            { label: "Analitik Percakapan (Kaiwa)", path: "/lms/analytics-kaiwa" },
+            { label: "Laporan Akademik", path: "/lms/laporan-akademik" },
+            { label: "Kompetensi Siswa", hidden: true, path: "/lms/kompetensi-nilai" },
+            { label: "Activity Completion", hidden: true, path: "/lms/activity-completion" },
+            { label: "Course Completion", hidden: true, path: "/lms/course-completion" },
+            { label: "Kompetensi", hidden: true, path: "/lms/analytics-kompetensi" },
+          ],
         },
         {
-          label: "Progress Kelas",
-          path: "/lms/analytics-kelas",
-          icon: (
-            <SidebarIcon>
-              <path d="M21.21 15.89A10 10 0 1 1 8 2.83" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
-              <path d="M22 12A10 10 0 0 0 12 2v10z" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
-            </SidebarIcon>
-          ),
-        },
-        {
-          label: "Kompetensi",
-          path: "/lms/analytics-kompetensi",
-          icon: (
-            <SidebarIcon>
-              <polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
-            </SidebarIcon>
-          ),
-        },
-        {
-          label: "Analitik Percakapan (Kaiwa)",
-          path: "/lms/analytics-kaiwa",
-          icon: (
-            <SidebarIcon>
-              <path d="M22 12h-4l-3 9L9 3l-3 9H2" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
-            </SidebarIcon>
-          ),
-        },
-        {
-          label: "Laporan Akademik",
-          path: "/lms/laporan-akademik",
-          icon: (
-            <SidebarIcon>
-              <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
-              <polyline points="14 2 14 8 20 8" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
-              <line x1="16" y1="13" x2="8" y2="13" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
-              <line x1="16" y1="17" x2="8" y2="17" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
-            </SidebarIcon>
-          ),
-        },
-      ]
-    },
-    {
-      category: "KOMUNIKASI",
-      items: [
-        {
-          label: "Pengumuman",
-          path: "/lms/pengumuman",
-          icon: (
-            <SidebarIcon>
-              <path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
-              <path d="M13.73 21a2 2 0 0 1-3.46 0" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
-            </SidebarIcon>
-          ),
-        },
-        {
-          label: "Forum Diskusi",
-          path: "/lms/diskusi",
+          label: "Komunikasi",
           icon: (
             <SidebarIcon>
               <path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
             </SidebarIcon>
           ),
+          subItems: [
+            { label: "Pengumuman", path: "/lms/pengumuman" },
+            { label: "Forum Diskusi", path: "/lms/diskusi" },
+          ],
         },
-      ]
-    },
-    {
-      category: "PENGATURAN LMS",
-      items: [
         {
-          label: "Konfigurasi LMS",
-          path: "/lms/settings",
+          label: "Pengaturan LMS",
           icon: (
             <SidebarIcon>
               <circle cx="12" cy="12" r="3" stroke="currentColor" strokeWidth="1.8" />
               <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z" stroke="currentColor" strokeWidth="1.8" />
             </SidebarIcon>
           ),
-        },
-        {
-          label: "Level & Rubrik",
-          path: "/lms/rubrik",
-          icon: (
-            <SidebarIcon>
-              <rect x="3" y="3" width="18" height="18" rx="2" stroke="currentColor" strokeWidth="1.8" />
-              <line x1="3" y1="9" x2="21" y2="9" stroke="currentColor" strokeWidth="1.8" />
-              <line x1="9" y1="21" x2="9" y2="9" stroke="currentColor" strokeWidth="1.8" />
-            </SidebarIcon>
-          ),
-        },
-        {
-          label: "Integrasi & Percakapan",
-          path: "/lms/ai-settings",
-          icon: (
-            <SidebarIcon>
-              <line x1="4" y1="21" x2="4" y2="14" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
-              <line x1="4" y1="10" x2="4" y2="3" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
-              <line x1="12" y1="21" x2="12" y2="12" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
-              <line x1="12" y1="8" x2="12" y2="3" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
-              <line x1="20" y1="21" x2="20" y2="16" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
-              <line x1="20" y1="12" x2="20" y2="3" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
-              <line x1="1" y1="14" x2="7" y2="14" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
-              <line x1="9" y1="8" x2="15" y2="8" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
-              <line x1="17" y1="16" x2="23" y2="16" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
-            </SidebarIcon>
-          ),
-        },
-        {
-          label: "Log Aktivitas",
-          path: "/lms/audit-log",
-          icon: (
-            <SidebarIcon>
-              <circle cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="1.8" />
-              <polyline points="12 6 12 12 16 14" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
-            </SidebarIcon>
-          ),
+          subItems: [
+            { label: "Pengaturan Umum", path: "/lms/settings" },
+            { label: "Rubrik Penilaian", path: "/lms/rubrik" },
+            { label: "Percakapan Kaiwa", path: "/lms/ai-settings" },
+            { label: "Riwayat Aktivitas", path: "/lms/audit-log" },
+          ],
         },
       ]
     }
@@ -1007,7 +707,7 @@ export default function Sidebar({ isOpen, setIsOpen, appearance: _appearance }) 
       ]
     },
     {
-      category: "KELAS SAYA",
+      category: "KELAS & SISWA",
       items: [
         {
           label: "Daftar Kelas",
@@ -1023,7 +723,7 @@ export default function Sidebar({ isOpen, setIsOpen, appearance: _appearance }) 
         },
         {
           label: "Jadwal Mengajar",
-          path: "/lms/agenda",
+          path: "/sensei/agenda",
           icon: (
             <SidebarIcon>
               <rect x="3" y="4" width="18" height="18" rx="2" stroke="currentColor" strokeWidth="1.8" />
@@ -1033,11 +733,16 @@ export default function Sidebar({ isOpen, setIsOpen, appearance: _appearance }) 
             </SidebarIcon>
           ),
         },
-      ]
-    },
-    {
-      category: "SISWA BINAAN",
-      items: [
+        {
+          label: "Kalender Akademik",
+          path: "/lms/kalender",
+          icon: (
+            <SidebarIcon>
+              <rect x="3" y="4" width="18" height="18" rx="2" stroke="currentColor" strokeWidth="1.8" />
+              <path d="M16 2v4M8 2v4M3 10h18M8 14h3" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" />
+            </SidebarIcon>
+          ),
+        },
         {
           label: "Data Siswa",
           path: "/lpk-intensif",
@@ -1050,7 +755,7 @@ export default function Sidebar({ isOpen, setIsOpen, appearance: _appearance }) 
         },
         {
           label: "Presensi / Absensi",
-          path: "/lpk-absensi-siswa",
+          path: "/sensei/kehadiran",
           icon: (
             <SidebarIcon>
               <path d="M9 11l3 3L22 4" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
@@ -1071,10 +776,10 @@ export default function Sidebar({ isOpen, setIsOpen, appearance: _appearance }) 
       ]
     },
     {
-      category: "PEMBELAJARAN",
+      category: "PEMBELAJARAN & UJIAN",
       items: [
         {
-          label: "Course & Modul",
+          label: "Kurikulum",
           path: "/lms/courses",
           icon: (
             <SidebarIcon>
@@ -1084,7 +789,7 @@ export default function Sidebar({ isOpen, setIsOpen, appearance: _appearance }) 
           ),
         },
         {
-          label: "Materi Ajar",
+          label: "Bab & Materi",
           path: "/lms/materi",
           icon: (
             <SidebarIcon>
@@ -1134,9 +839,9 @@ export default function Sidebar({ isOpen, setIsOpen, appearance: _appearance }) 
           ),
         },
         {
-          label: "Latihan Kaiwa AI Siswa ⭐",
+          label: "Latihan Kaiwa AI Siswa",
           path: "/lms/kaiwa",
-          highlight: true,
+          badge: "AI",
           icon: (
             <SidebarIcon>
               <path d="M12 2a2 2 0 0 1 2 2v2a2 2 0 0 1-2 2 2 2 0 0 1-2-2V4a2 2 0 0 1 2-2z" stroke="currentColor" strokeWidth="1.8" />
@@ -1150,7 +855,7 @@ export default function Sidebar({ isOpen, setIsOpen, appearance: _appearance }) 
       ]
     },
     {
-      category: "PENILAIAN",
+      category: "PENILAIAN & KOMUNIKASI",
       items: [
         {
           label: "Input Nilai",
@@ -1158,16 +863,6 @@ export default function Sidebar({ isOpen, setIsOpen, appearance: _appearance }) 
           icon: (
             <SidebarIcon>
               <path d="M18 20V10M12 20V4M6 20v-6" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
-            </SidebarIcon>
-          ),
-        },
-        {
-          label: "Gradebook Kelas",
-          path: "/lms/gradebook",
-          icon: (
-            <SidebarIcon>
-              <path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
-              <path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
             </SidebarIcon>
           ),
         },
@@ -1181,47 +876,15 @@ export default function Sidebar({ isOpen, setIsOpen, appearance: _appearance }) 
           ),
         },
         {
-          label: "Capaian Can-do",
-          path: "/lms/can-do",
+          label: "Rekap Nilai & Progres Siswa",
+          path: "/lms/laporan-akademik",
           icon: (
             <SidebarIcon>
-              <polyline points="9 11 12 14 22 4" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
-              <path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
+              <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
+              <polyline points="14 2 14 8 20 8" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
             </SidebarIcon>
           ),
         },
-      ]
-    },
-    {
-      category: "KALENDER & AGENDA",
-      items: [
-        {
-          label: "Kalender Akademik",
-          path: "/lms/kalender",
-          icon: (
-            <SidebarIcon>
-              <rect x="3" y="4" width="18" height="18" rx="2" stroke="currentColor" strokeWidth="1.8" />
-              <line x1="16" y1="2" x2="16" y2="6" stroke="currentColor" strokeWidth="1.8" />
-              <line x1="8" y1="2" x2="8" y2="6" stroke="currentColor" strokeWidth="1.8" />
-              <line x1="3" y1="10" x2="21" y2="10" stroke="currentColor" strokeWidth="1.8" />
-            </SidebarIcon>
-          ),
-        },
-        {
-          label: "Agenda Mengajar",
-          path: "/lms/agenda",
-          icon: (
-            <SidebarIcon>
-              <circle cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="1.8" />
-              <polyline points="12 6 12 12 16 14" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
-            </SidebarIcon>
-          ),
-        },
-      ]
-    },
-    {
-      category: "PENGUMUMAN & DISKUSI",
-      items: [
         {
           label: "Buat Pengumuman",
           path: "/lms/pengumuman",
@@ -1241,18 +904,14 @@ export default function Sidebar({ isOpen, setIsOpen, appearance: _appearance }) 
             </SidebarIcon>
           ),
         },
-      ]
-    },
-    {
-      category: "LAPORAN MENGAJAR",
-      items: [
         {
-          label: "Rekap Nilai & Progres Siswa",
-          path: "/lms/laporan-akademik",
+          label: "Target & Capaian Can-do",
+          hidden: true,
+          path: "/lms/can-do",
           icon: (
             <SidebarIcon>
-              <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
-              <polyline points="14 2 14 8 20 8" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
+              <polyline points="9 11 12 14 22 4" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
+              <path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
             </SidebarIcon>
           ),
         },
@@ -1278,7 +937,7 @@ export default function Sidebar({ isOpen, setIsOpen, appearance: _appearance }) 
       ]
     },
     {
-      category: "KELAS SAYA",
+      category: "KELAS & JADWAL",
       items: [
         {
           label: "Informasi Kelas & Sensei",
@@ -1293,8 +952,8 @@ export default function Sidebar({ isOpen, setIsOpen, appearance: _appearance }) 
           ),
         },
         {
-          label: "Silabus & Jadwal Belajar",
-          path: "/lms/agenda",
+          label: "Jadwal & Deadline Tugas",
+          path: "/lms/kalender",
           icon: (
             <SidebarIcon>
               <rect x="3" y="4" width="18" height="18" rx="2" stroke="currentColor" strokeWidth="1.8" />
@@ -1307,20 +966,10 @@ export default function Sidebar({ isOpen, setIsOpen, appearance: _appearance }) 
       ]
     },
     {
-      category: "BELAJAR",
+      category: "BELAJAR & UJIAN",
       items: [
         {
-          label: "Course Saya",
-          path: "/lms/courses",
-          icon: (
-            <SidebarIcon>
-              <path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
-              <path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
-            </SidebarIcon>
-          ),
-        },
-        {
-          label: "Materi Belajar",
+          label: "Bab & Materi",
           path: "/lms/materi",
           icon: (
             <SidebarIcon>
@@ -1374,7 +1023,7 @@ export default function Sidebar({ isOpen, setIsOpen, appearance: _appearance }) 
           ),
         },
         {
-          label: "Kotoba (Kosakata & Kanji)",
+          label: "Kosakata & Kanji",
           path: "/lms/kotoba",
           icon: (
             <SidebarIcon>
@@ -1384,9 +1033,9 @@ export default function Sidebar({ isOpen, setIsOpen, appearance: _appearance }) 
           ),
         },
         {
-          label: "Percakapan (Kaiwa) ⭐",
+          label: "Percakapan (Kaiwa)",
           path: "/lms/kaiwa",
-          highlight: true,
+          badge: "AI",
           icon: (
             <SidebarIcon>
               <path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
@@ -1396,11 +1045,6 @@ export default function Sidebar({ isOpen, setIsOpen, appearance: _appearance }) 
             </SidebarIcon>
           ),
         },
-      ]
-    },
-    {
-      category: "ASSESSMENT",
-      items: [
         {
           label: "Tugas Mandiri",
           path: "/lms/tugas",
@@ -1434,11 +1078,11 @@ export default function Sidebar({ isOpen, setIsOpen, appearance: _appearance }) 
       ]
     },
     {
-      category: "PROGRES SAYA",
+      category: "PROGRES & KOMUNIKASI",
       items: [
         {
           label: "Nilai Saya",
-          path: "/lms/nilai-siswa",
+          path: "/lms/nilai",
           icon: (
             <SidebarIcon>
               <path d="M18 20V10M12 20V4M6 20v-6" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
@@ -1447,6 +1091,7 @@ export default function Sidebar({ isOpen, setIsOpen, appearance: _appearance }) 
         },
         {
           label: "Capaian Can-do",
+          hidden: true,
           path: "/lms/can-do",
           icon: (
             <SidebarIcon>
@@ -1475,28 +1120,6 @@ export default function Sidebar({ isOpen, setIsOpen, appearance: _appearance }) 
             </SidebarIcon>
           ),
         },
-      ]
-    },
-    {
-      category: "KALENDER",
-      items: [
-        {
-          label: "Jadwal & Deadline Tugas",
-          path: "/lms/kalender",
-          icon: (
-            <SidebarIcon>
-              <rect x="3" y="4" width="18" height="18" rx="2" stroke="currentColor" strokeWidth="1.8" />
-              <line x1="16" y1="2" x2="16" y2="6" stroke="currentColor" strokeWidth="1.8" />
-              <line x1="8" y1="2" x2="8" y2="6" stroke="currentColor" strokeWidth="1.8" />
-              <line x1="3" y1="10" x2="21" y2="10" stroke="currentColor" strokeWidth="1.8" />
-            </SidebarIcon>
-          ),
-        },
-      ]
-    },
-    {
-      category: "PENGUMUMAN & FORUM",
-      items: [
         {
           label: "Pengumuman Kelas",
           path: "/lms/pengumuman",
@@ -1550,7 +1173,7 @@ export default function Sidebar({ isOpen, setIsOpen, appearance: _appearance }) 
           }
         } else {
           item.subItems.forEach(sub => {
-            if (sub.path) {
+            if (!sub.hidden && sub.path) {
               const cleanSubPath = sub.path.split('?')[0];
               if (location.pathname === cleanSubPath || location.pathname.startsWith(cleanSubPath + "/")) {
                 if (cleanSubPath.length > activePath.length) {
@@ -1574,6 +1197,7 @@ export default function Sidebar({ isOpen, setIsOpen, appearance: _appearance }) 
         group.items.forEach(item => {
           if (item.subItems) {
             const isActive = item.subItems.some(sub => {
+              if (sub.hidden) return false;
               const cleanSubPath = sub.path ? sub.path.split('?')[0] : "";
               return cleanSubPath && (location.pathname === cleanSubPath || location.pathname.startsWith(cleanSubPath + "/"));
             });
@@ -1590,6 +1214,8 @@ export default function Sidebar({ isOpen, setIsOpen, appearance: _appearance }) 
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [location.pathname]);
 
+  const isLmsPortal = isAdminLms || isSensei || isPesertaIntensif || location.pathname.startsWith('/lms') || location.pathname === '/dashboard-creativa';
+
   return (
     <>
       {/* Mobile & Tablet overlay */}
@@ -1598,10 +1224,10 @@ export default function Sidebar({ isOpen, setIsOpen, appearance: _appearance }) 
           onClick={() => setIsOpen(false)} />
       )}      {/* Sidebar */}
       <aside
+        id="app-sidebar"
         aria-label="Menu navigasi"
-        aria-expanded={isOpen}
         className={`app-sidebar finance-sidebar fixed inset-y-0 left-0 z-50 flex flex-col bg-white border-r border-slate-200/90 text-slate-800 shadow-2xs transition-all duration-300 ease-in-out xl:static xl:translate-x-0 ${isOpen ? "translate-x-0" : "-translate-x-full"
-          } ${isCollapsed ? "w-20" : "w-[250px] shrink-0"}`}
+          } ${isCollapsed ? "w-20" : isLmsPortal ? "w-[260px] shrink-0" : "w-[250px] shrink-0"}`}
       >
         {/* Brand Header */}
         <div className="h-16 shrink-0 flex items-center justify-between px-4 border-b border-slate-100">
@@ -1611,11 +1237,11 @@ export default function Sidebar({ isOpen, setIsOpen, appearance: _appearance }) 
                 <img src={logo} alt="Creativa Logo" className="w-9 h-9 object-contain rounded-full" />
               </div>
               <div className="flex flex-col min-w-0">
-                <span className="text-[10px] font-black tracking-wider leading-tight text-slate-900">
+                <span className="text-[11px] font-black tracking-wider leading-tight text-slate-900">
                   LPK CREATIVA
                 </span>
-                <span className="text-[8px] font-bold tracking-wider uppercase leading-tight mt-0.5 text-slate-400">
-                  BRIDGING INTERNATIONAL
+                <span className="text-[9px] font-bold tracking-wider uppercase leading-tight mt-0.5 text-slate-400">
+                  {isLmsPortal ? "Portal LMS · Akademik" : "BRIDGING INTERNATIONAL"}
                 </span>
               </div>
             </div>
@@ -1625,20 +1251,21 @@ export default function Sidebar({ isOpen, setIsOpen, appearance: _appearance }) 
             </div>
           )}
 
-          {/* Hamburger toggle - visible on desktop, aligned right */}
-          <button
-            onClick={() => setIsCollapsed(!isCollapsed)}
-            className="hidden lg:flex items-center justify-center w-8 h-8 rounded-lg shrink-0 text-slate-400 hover:text-slate-700 hover:bg-slate-100 transition-all"
-            aria-label="Toggle Sidebar"
-          >
-            <svg viewBox="0 0 24 24" fill="none" className="w-4 h-4">
-              <path d="M4 6h16M4 12h16M4 18h16" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
-            </svg>
-          </button>
+          {!hideCollapseButton && (
+            <button
+              onClick={() => setIsCollapsed(!isCollapsed)}
+              className="hidden lg:flex items-center justify-center w-8 h-8 rounded-lg shrink-0 text-slate-400 hover:text-slate-700 hover:bg-slate-100 transition-all cursor-pointer"
+              aria-label="Toggle Sidebar"
+            >
+              <svg viewBox="0 0 24 24" fill="none" className="w-4 h-4">
+                <path d="M4 6h16M4 12h16M4 18h16" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+              </svg>
+            </button>
+          )}
 
           {/* Mobile close button */}
-          <button aria-label="Tutup Menu" onClick={() => setIsOpen(false)}
-            className="rounded p-1 lg:hidden shrink-0 text-slate-400 hover:bg-slate-100">
+          <button ref={closeButtonRef} aria-label="Tutup Menu" onClick={() => setIsOpen(false)}
+            className="rounded p-1 lg:hidden shrink-0 text-slate-400 hover:bg-slate-100 cursor-pointer">
             <svg viewBox="0 0 24 24" fill="none" className="h-5 w-5">
               <path d="M6 18L18 6M6 6l12 12" stroke="currentColor" strokeWidth="2"
                 strokeLinecap="round" strokeLinejoin="round" />
@@ -1657,18 +1284,19 @@ export default function Sidebar({ isOpen, setIsOpen, appearance: _appearance }) 
             if (visibleItems.length === 0) return null;
 
             return (
-              <div key={groupIdx} className="mb-4">
+              <div key={groupIdx} className="mb-3.5">
                 {!isCollapsed && group.category && (
-                  <h3 className="px-5 text-[11px] font-bold uppercase tracking-wider mb-2 mt-3 first:mt-1 text-slate-400">
+                  <h3 className="px-4 text-[10.5px] font-bold uppercase tracking-wider mb-1.5 mt-2 first:mt-0.5 text-slate-400/90">
                     {group.category}
                   </h3>
                 )}
 
                 {visibleItems.map((item) => {
-                  const hasSubItems = !!item.subItems;
+                  const visibleSubs = item.subItems ? item.subItems.filter(sub => !sub.hidden) : null;
+                  const hasSubItems = !!(visibleSubs && visibleSubs.length > 0);
                   const isActive = hasSubItems
-                    ? item.subItems.some(sub => sub.path === activePath)
-                    : item.path === activePath;
+                    ? visibleSubs.some(sub => (sub.path ? sub.path.split('?')[0] : "") === activePath)
+                    : (item.path ? item.path.split('?')[0] : "") === activePath;
                   const isExpanded = expandedMenus[item.label];
 
                   return (
@@ -1677,27 +1305,30 @@ export default function Sidebar({ isOpen, setIsOpen, appearance: _appearance }) 
                         aria-current={isActive && !hasSubItems ? "page" : undefined}
                         onClick={() => {
                           if (hasSubItems) {
+                            if (isCollapsed) setIsCollapsed(false);
                             setExpandedMenus(prev => ({ ...prev, [item.label]: !prev[item.label] }));
                           } else {
                             navigate(item.path); setIsOpen(false);
                           }
                         }}
-                        className={`flex w-full items-center gap-3.5 text-left text-[13px] font-medium transition cursor-pointer ${isCollapsed ? 'justify-center px-0 py-2.5 my-1' : 'px-3.5 py-2.5 mx-2.5 my-0.5 rounded-xl w-[calc(100%-20px)]'
+                        className={`relative flex w-full items-center gap-3 text-left text-[13px] font-medium transition-all cursor-pointer ${isCollapsed ? 'justify-center px-0 py-2.5 my-1' : 'px-3.5 py-2 mx-2.5 my-0.5 rounded-xl w-[calc(100%-20px)]'
                           } ${isActive
-                            ? (hasSubItems ? "bg-blue-50/70 text-slate-900 font-semibold border border-blue-100/80" : "bg-[#eef5ff] text-[#1a73e8] font-semibold border border-blue-100/60 shadow-2xs")
-                            : "text-slate-600 hover:text-slate-900 hover:bg-slate-50"
+                            ? (hasSubItems ? "bg-blue-50/75 text-slate-900 font-semibold border border-blue-100/90" : "bg-[#eff6ff] text-[#1d4ed8] font-semibold border border-blue-200/70 shadow-2xs")
+                            : "text-slate-600 hover:text-slate-900 hover:bg-slate-50 border border-transparent"
                           }`}
                       >
-                        <span aria-hidden="true" className={`${isCollapsed ? "shrink-0 ml-1" : ""} ${isActive ? "text-[#1a73e8]" : "text-slate-500"}`}>{item.icon}</span>
-                        {!isCollapsed && <span>{item.label}</span>}
+                        <span aria-hidden="true" className={`${isCollapsed ? "shrink-0 ml-1" : ""} ${isActive ? "text-[#1d4ed8]" : "text-slate-400"}`}>{item.icon}</span>
+                        {!isCollapsed && <span className="truncate">{item.label}</span>}
                         {item.hasChevron && !isCollapsed && (
                           <ChevronRight className="w-4 h-4 ml-auto text-slate-400 shrink-0" />
                         )}
-                        {item.highlight && !isActive && !isCollapsed && (
-                          <span className="ml-auto px-2 py-0.5 text-[10px] font-bold bg-[#00a5cf] text-white rounded-full">NEW</span>
+                        {(item.badge || item.highlight) && !isActive && !isCollapsed && (
+                          <span className="ml-auto shrink-0 rounded-full bg-indigo-50 px-2 py-0.5 text-[10px] font-bold text-indigo-600 border border-indigo-200/70">
+                            {item.badge || "NEW"}
+                          </span>
                         )}
                         {hasSubItems && !isCollapsed && (
-                          <span className="ml-auto text-slate-400">
+                          <span className={`ml-auto shrink-0 ${isActive ? "text-[#1d4ed8]" : "text-slate-400"}`}>
                             <svg viewBox="0 0 24 24" fill="none" className={`h-4 w-4 transition-transform duration-200 ${isExpanded ? "rotate-180" : ""}`}>
                               <path d="M19 9l-7 7-7-7" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
                             </svg>
@@ -1705,8 +1336,8 @@ export default function Sidebar({ isOpen, setIsOpen, appearance: _appearance }) 
                         )}
                       </button>
                       {hasSubItems && isExpanded && !isCollapsed && (
-                        <div className="flex flex-col bg-slate-50/70 border-l-2 border-blue-400/40 ml-5 mr-2.5 my-1 py-1 rounded-r-xl space-y-0.5">
-                          {item.subItems.map((sub) => {
+                        <div className="flex flex-col bg-slate-50/70 border-l-2 border-blue-400/50 ml-5 mr-2.5 my-1 py-1 rounded-r-xl space-y-0.5">
+                          {visibleSubs.map((sub) => {
                             const hasSubSub = !!sub.subItems;
                             const isSubActive = hasSubSub
                               ? sub.subItems.some(ss => ss.path === activePath)
@@ -1727,15 +1358,20 @@ export default function Sidebar({ isOpen, setIsOpen, appearance: _appearance }) 
                                       navigate(sub.path); setIsOpen(false);
                                     }
                                   }}
-                                  className={`flex items-center justify-between w-full text-left pl-3.5 pr-3 py-2 text-[12.5px] rounded-lg transition-colors ${isSubActive
-                                    ? "text-[#1a73e8] font-semibold bg-[#eef5ff]"
-                                    : "text-slate-600 hover:text-slate-900 hover:bg-slate-100/70"
+                                  className={`flex items-center justify-between w-full text-left pl-3 pr-2.5 py-1.5 text-[12.5px] rounded-lg transition-colors cursor-pointer ${isSubActive
+                                    ? "text-[#1d4ed8] font-semibold bg-[#eff6ff]"
+                                    : "text-slate-600 hover:text-slate-900 hover:bg-slate-100/80"
                                     }`}
                                 >
-                                  <span className="flex items-center gap-2.5 min-w-0">
-                                    <span className={`w-1.5 h-1.5 rounded-full shrink-0 transition-colors ${isSubActive ? "bg-[#1a73e8]" : "bg-slate-300"}`} />
+                                  <span className="flex items-center gap-2 min-w-0">
+                                    <span className={`w-1.5 h-1.5 rounded-full shrink-0 transition-colors ${isSubActive ? "bg-[#1d4ed8]" : "bg-slate-300"}`} />
                                     <span className="truncate">{sub.label}</span>
                                   </span>
+                                  {sub.badge && !isSubActive && (
+                                    <span className="ml-2 shrink-0 rounded-full bg-indigo-50 px-1.5 py-0.5 text-[9.5px] font-bold text-indigo-600 border border-indigo-200/70">
+                                      {sub.badge}
+                                    </span>
+                                  )}
                                   {hasSubSub && (
                                     <span className="ml-auto">
                                       <svg viewBox="0 0 24 24" fill="none" className={`h-3.5 w-3.5 transition-transform ${isSubExpanded ? "rotate-180" : ""}`}>

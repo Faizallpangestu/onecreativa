@@ -1,158 +1,222 @@
-import { useState, useEffect } from "react";
-import Layout from "../../components/Layout";
-import Swal from "sweetalert2";
-import toriiSunset from "../../assets/torii_gate_sunset.jpg";
-import {
-  Award,
-  CheckCircle2,
-  Clock,
-  BookOpen,
-  Filter,
-  Search,
-  Sparkles,
-  Layers,
-  ChevronRight
-} from "lucide-react";
+import { useEffect, useState } from 'react';
+import ModuleFrame, { FormField, fieldClass } from '../../components/ModuleFrame';
+import useLmsClassroom from '../../hooks/useLmsClassroom';
+import { moduleApi } from '../../utils/moduleApi';
+
+const statusLabels = { not_started: 'Belum mulai', in_progress: 'Dalam proses', achieved: 'Tercapai', mastered: 'Dikuasai' };
+const statusClasses = {
+  not_started: 'bg-slate-100 text-slate-700',
+  in_progress: 'bg-amber-50 text-amber-800',
+  achieved: 'bg-emerald-50 text-emerald-800',
+  mastered: 'bg-blue-50 text-blue-800',
+};
+const categoryLabels = {
+  Interpersonal: 'Komunikasi sehari-hari',
+  'Interpretive Reading': 'Memahami bacaan',
+  'Interpretive Listening': 'Memahami informasi lisan',
+  'Workplace Communication': 'Komunikasi di tempat kerja',
+  'Presentational Speaking': 'Berbicara dan menyampaikan informasi',
+};
+
+function getCategoryLabel(category) {
+  return categoryLabels[category] || category || 'Kompetensi lainnya';
+}
 
 export default function LmsCanDo() {
-  const [competencies, setCompetencies] = useState([]);
-  const [selectedLevel, setSelectedLevel] = useState("ALL");
-  const [loading, setLoading] = useState(true);
+  const { classes, classroom, classId, loading, error, selectClass } = useLmsClassroom();
+  const [student, setStudent] = useState('');
+  const [result, setResult] = useState(null);
+  const [attempt, setAttempt] = useState(0);
+  const [saving, setSaving] = useState(false);
+  const [notice, setNotice] = useState('');
+  const [saveError, setSaveError] = useState('');
+  const key = classId + ':' + student + ':' + attempt;
+  const current = result?.key === key ? result : null;
 
   useEffect(() => {
-    fetchCanDos();
-  }, []);
+    if (!classId) return;
+    let active = true;
+    const endpoint = 'lms_competencies?class_id=' + encodeURIComponent(classId) + (student ? '&student_id=' + encodeURIComponent(student) : '');
+    moduleApi(endpoint).then(data => {
+      if (active) setResult({ key, data });
+    }).catch(err => {
+      if (active) setResult({ key, error: err.message });
+    });
+    return () => { active = false; };
+  }, [classId, student, key]);
 
-  const fetchCanDos = async () => {
+  async function save(competencyId, status) {
+    setSaving(true);
+    setSaveError('');
+    setNotice('');
     try {
-      setLoading(true);
-      const res = await fetch("/api/lms_academic.php?action=can_do");
-      const data = await res.json();
-      if (data.status === "success") {
-        setCompetencies(data.data || []);
-      }
+      await moduleApi('lms_competencies', 'post', { class_id: classId, student_id: student, competency_id: competencyId, status });
+      setNotice('Capaian siswa tersimpan.');
+      setAttempt(value => value + 1);
     } catch (err) {
-      console.error(err);
+      setSaveError(err.message);
     } finally {
-      setLoading(false);
+      setSaving(false);
     }
-  };
+  }
 
-  const filtered = competencies.filter(c => {
-    if (selectedLevel === "ALL") return true;
-    return c.jf_level === selectedLevel || c.jlpt_level === selectedLevel;
-  });
+  const targets = current?.data?.targets || [];
+  const classStudents = current?.data?.students || [];
+  const trackedStudent = Boolean(classroom?.can_complete || (classroom?.can_manage && student));
+  const achievedCount = targets.filter(item => ['achieved', 'mastered'].includes(item.status)).length;
+  const progress = targets.length ? Math.round((achievedCount / targets.length) * 100) : 0;
 
   return (
-    <Layout appearance={{}}>
-      <div className="p-4 sm:p-6 lg:p-8 max-w-7xl mx-auto space-y-6">
-        {/* Banner */}
-        <div className="relative rounded-3xl bg-gradient-to-r from-[#0d2238] via-[#0f2e4d] to-[#143d63] shadow-md overflow-hidden text-white p-6 md:p-8 flex flex-col md:flex-row items-start md:items-center justify-between gap-6 min-h-[160px]">
-          {/* Photo on Right with Smooth Mask */}
-          <div
-            className="absolute right-0 top-0 bottom-0 w-full md:w-3/5 opacity-40 md:opacity-90 pointer-events-none bg-right bg-cover"
-            style={{
-              backgroundImage: `url(${toriiSunset})`,
-              maskImage: 'linear-gradient(to right, transparent, black 30%)',
-              WebkitMaskImage: 'linear-gradient(to right, transparent, black 30%)'
-            }}
-          />
-
-          <div className="relative z-10 max-w-2xl space-y-2">
-            <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-semibold bg-white/10 backdrop-blur-md border border-white/20 text-slate-200">
-              <Award className="w-3.5 h-3.5 text-slate-300" />
-              Japan Foundation Standard for Japanese Language Education
-            </span>
-            <h1 className="text-2xl md:text-3xl font-extrabold tracking-tight text-white">
-              Matriks Capaian Can-do & Kompetensi
-            </h1>
-            <p className="text-xs md:text-sm text-slate-200/90 leading-relaxed font-normal">
-              Standar JF berbasis CEFR (A1-C2): Menilai kecakapan komunikasi praktis dan kemampuan tugas komunikatif nyata siswa dalam kehidupan sehari-hari dan dunia kerja di Jepang.
-            </p>
-          </div>
-
-          <div className="relative z-10 self-start md:self-center shrink-0 hidden sm:block">
-            <div className="px-5 py-3 rounded-2xl bg-white/10 backdrop-blur-md border border-white/20 text-center shadow-lg min-w-[130px]">
-              <div className="text-[11px] font-medium text-slate-300">
-                {new Intl.DateTimeFormat('id-ID', { weekday: 'long' }).format(new Date())}
-              </div>
-              <div className="text-sm font-extrabold text-white mt-0.5">
-                {new Intl.DateTimeFormat('id-ID', { day: 'numeric', month: 'short', year: 'numeric' }).format(new Date())}
-              </div>
-            </div>
-          </div>
-        </div>
-
-        {/* Filter Pills */}
-        <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-200 pb-3">
-          <div className="flex items-center gap-2">
-            {["ALL", "A1", "A2", "N5", "N4"].map((lvl) => (
-              <button
-                key={lvl}
-                onClick={() => setSelectedLevel(lvl)}
-                className={`px-4 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer ${selectedLevel === lvl
-                  ? "bg-teal-600 text-white shadow-md shadow-teal-200"
-                  : "bg-white text-slate-600 hover:bg-slate-100 border border-slate-200"
-                  }`}
-              >
-                {lvl === "ALL" ? "Semua Level" : `Level ${lvl}`}
-              </button>
-            ))}
-          </div>
-
-          <div className="text-xs font-semibold text-slate-500">
-            Menampilkan {filtered.length} Standar Can-do
-          </div>
-        </div>
-
-        {/* Can-do Cards Grid */}
-        {loading ? (
-          <div className="py-12 text-center text-slate-400 text-sm">Memuat matriks kompetensi...</div>
-        ) : (
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
-            {filtered.map((item) => (
-              <div
-                key={item.id}
-                className="bg-white rounded-2xl border border-slate-200/90 p-5 shadow-xs hover:shadow-md transition-all flex flex-col justify-between"
-              >
-                <div>
-                  <div className="flex items-center justify-between mb-3">
-                    <span className="px-2 py-0.5 text-[11px] font-bold rounded bg-teal-50 text-teal-700 border border-teal-100">
-                      {item.code}
-                    </span>
-                    <div className="flex items-center gap-1.5">
-                      <span className="px-2 py-0.5 text-[10px] font-bold rounded-full bg-slate-100 text-slate-700">
-                        JF: {item.jf_level}
-                      </span>
-                      <span className="px-2 py-0.5 text-[10px] font-bold rounded-full bg-indigo-50 text-indigo-700">
-                        JLPT: {item.jlpt_level}
-                      </span>
-                    </div>
-                  </div>
-                  <h4 className="text-xs font-bold uppercase tracking-wider text-slate-400 mb-1.5">
-                    {item.category || "Interpersonal"}
-                  </h4>
-                  <p className="text-sm font-semibold text-slate-800 leading-snug">
-                    {item.can_do_text}
-                  </p>
-                </div>
-
-                <div className="pt-4 mt-4 border-t border-slate-100 flex items-center justify-between text-xs text-slate-500">
-                  <span className="inline-flex items-center gap-1 font-medium text-emerald-600">
-                    <CheckCircle2 className="w-3.5 h-3.5" /> Terverifikasi JF
-                  </span>
-                  <a
-                    href="/lms/courses"
-                    className="font-bold text-teal-600 hover:text-teal-800"
+    <ModuleFrame
+      compact
+      title="Kompetensi Siswa"
+      description="Lihat kemampuan bahasa yang ditargetkan pada level kelas dan tandai kemajuan setiap siswa."
+      loading={loading || Boolean(classId && !current)}
+      error={saveError || current?.error || error}
+      refresh={() => setAttempt(value => value + 1)}
+    >
+      <div className="space-y-4">
+        {classes.length > 0 && (
+          <section className="space-y-3 rounded-2xl border border-slate-200 bg-white p-4 sm:p-5">
+            <div className="grid gap-3 sm:grid-cols-2">
+              <FormField label="Kelas">
+                <select
+                  className={fieldClass}
+                  value={classId}
+                  onChange={event => {
+                    setStudent('');
+                    setNotice('');
+                    setSaveError('');
+                    selectClass(event.target.value);
+                  }}
+                >
+                  {!classes.some(item => String(item.id) === classId) && <option value="">Pilih kelas</option>}
+                  {classes.map(item => <option key={item.id} value={item.id}>{item.name} · {item.level || 'Level belum diatur'}</option>)}
+                </select>
+              </FormField>
+              {classroom?.can_manage && (
+                <FormField label="Siswa">
+                  <select
+                    className={fieldClass}
+                    value={student}
+                    disabled={saving || !classStudents.length}
+                    onChange={event => {
+                      setStudent(event.target.value);
+                      setNotice('');
+                      setSaveError('');
+                    }}
                   >
-                    Pelajari Modul &rarr;
-                  </a>
+                    <option value="">Pilih siswa</option>
+                    {classStudents.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
+                  </select>
+                </FormField>
+              )}
+            </div>
+            {classroom?.can_manage && current?.data && !classStudents.length ? (
+              <p className="text-sm text-amber-800">Belum ada siswa aktif yang terdaftar di kelas ini. Tambahkan siswa melalui Enrollment untuk mulai mencatat kompetensi.</p>
+            ) : classroom?.can_manage && !student ? (
+              <p className="text-sm text-slate-600">Pilih siswa untuk melihat target kompetensi dan memperbarui statusnya.</p>
+            ) : null}
+          </section>
+        )}
+
+        {notice && <p role="status" className="rounded-xl bg-emerald-50 p-3 text-sm text-emerald-800">{notice}</p>}
+        {!loading && !error && !classes.length && (
+          <p className="rounded-2xl border border-slate-200 bg-white p-5 text-sm text-slate-600">Belum ada kelas untuk ditampilkan.</p>
+        )}
+
+        {classroom?.can_manage && !student && current?.data && (
+          <section className="rounded-2xl border border-blue-200 bg-blue-50 p-5 sm:p-6">
+            <h2 className="font-bold text-blue-950">Mulai dengan memilih siswa</h2>
+            <p className="mt-1 text-sm leading-relaxed text-blue-900">Pilih siswa di atas. Setelah itu, target kompetensi dan status capaian siswa tersebut akan tampil di halaman ini.</p>
+          </section>
+        )}
+
+        {current?.data && !(classroom?.can_manage && !student) && (
+          <>
+            <section className="rounded-2xl border border-slate-200 bg-white p-4 sm:p-5">
+              <div className="flex flex-wrap items-start justify-between gap-3">
+                <div>
+                  <p className="text-sm font-bold text-blue-800">
+                    {classroom.class.name} · {classroom.class.level || 'Level belum diatur'}
+                  </p>
+                  <h2 className="mt-1 text-lg font-extrabold text-slate-950">
+                    {trackedStudent ? 'Kemajuan kompetensi' : 'Target kompetensi kelas'}
+                  </h2>
+                </div>
+                <span className="rounded-full bg-blue-50 px-3 py-1 text-xs font-bold text-blue-800">
+                  Target kemampuan bahasa
+                </span>
+              </div>
+
+              <div className="mt-4 grid gap-3 sm:grid-cols-2">
+                <div className="rounded-xl bg-slate-50 p-3">
+                  <p className="text-xs font-semibold text-slate-600">Jumlah target kemampuan</p>
+                  <p className="mt-1 text-lg font-extrabold text-slate-900">{targets.length}</p>
+                </div>
+                <div className="rounded-xl bg-slate-50 p-3">
+                  <p className="text-xs font-semibold text-slate-600">{trackedStudent ? 'Sudah tercapai' : 'Level kelas'}</p>
+                  <p className="mt-1 text-lg font-extrabold text-slate-900">
+                    {trackedStudent ? `${achievedCount} / ${targets.length}` : classroom.class.level || 'Belum diatur'}
+                  </p>
+                  {trackedStudent && targets.length > 0 && (
+                    <div className="mt-2">
+                      <progress className="h-2 w-full accent-blue-700" aria-label="Progres target kemampuan" value={achievedCount} max={targets.length} />
+                      <p className="mt-1 text-xs text-slate-600">{progress}% tercapai</p>
+                    </div>
+                  )}
                 </div>
               </div>
-            ))}
-          </div>
+            </section>
+
+            {targets.length ? [...new Set(targets.map(item => item.category || 'Kompetensi lainnya'))].map(category => {
+              const categoryTargets = targets.filter(item => (item.category || 'Kompetensi lainnya') === category);
+              return (
+                <section key={category} className="overflow-hidden rounded-2xl border border-slate-200 bg-white">
+                  <div className="flex items-center justify-between gap-3 border-b border-slate-100 bg-slate-50/70 px-4 py-3 sm:px-5">
+                    <h3 className="font-bold text-slate-900">{getCategoryLabel(category)}</h3>
+                    <span className="text-xs font-semibold text-slate-600">{categoryTargets.length} target</span>
+                  </div>
+                  <ul className="divide-y divide-slate-100 px-4 sm:px-5">
+                    {categoryTargets.map(item => (
+                      <li key={item.id} className="flex flex-wrap items-start justify-between gap-3 py-4">
+                        <div className="min-w-0 flex-1">
+                          <div className="mb-1 flex flex-wrap items-center gap-2">
+                            <span className="text-xs font-bold text-blue-800">{item.code}</span>
+                            <span className="rounded-full bg-slate-100 px-2 py-0.5 text-xs font-semibold text-slate-600">
+                              Level {item.jf_level}
+                            </span>
+                          </div>
+                          <p className="break-words font-medium leading-relaxed text-slate-900">{item.can_do_text}</p>
+                        </div>
+                        {classroom?.can_manage && student ? (
+                          <select
+                            aria-label={'Status capaian ' + item.code}
+                            disabled={saving}
+                            className={fieldClass + ' w-full sm:!w-auto'}
+                            value={item.status}
+                            onChange={event => save(item.id, event.target.value)}
+                          >
+                            {Object.entries(statusLabels).map(([value, label]) => <option value={value} key={value}>{label}</option>)}
+                          </select>
+                        ) : trackedStudent ? (
+                          <span className={`shrink-0 rounded-full px-3 py-1 text-xs font-bold ${statusClasses[item.status] || statusClasses.not_started}`}>
+                            {statusLabels[item.status] || statusLabels.not_started}
+                          </span>
+                        ) : null}
+                      </li>
+                    ))}
+                  </ul>
+                </section>
+              );
+            }) : (
+              <p className="rounded-2xl border border-slate-200 bg-white p-5 text-sm text-slate-600">
+                Belum ada target kompetensi untuk level {classroom.class.level || 'kelas ini'}. Periksa pengaturan level kelas atau data target kompetensi.
+              </p>
+            )}
+          </>
         )}
       </div>
-    </Layout>
+    </ModuleFrame>
   );
 }

@@ -1,6 +1,2 @@
-import LmsTugasQuiz from './LmsTugasQuiz';
-
-export default function LmsQuiz() {
-  return <LmsTugasQuiz initialTab="quiz" forcedMode="quiz" />;
-}
-
+import LmsAssessment from '../../components/LmsAssessment';
+export default function LmsQuiz() { return <LmsAssessment />; }

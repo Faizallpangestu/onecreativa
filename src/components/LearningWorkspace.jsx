@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import QRCode from 'react-qr-code';
 import { Html5Qrcode } from 'html5-qrcode';
 import { 
@@ -13,6 +13,7 @@ import ModuleFrame, {
 } from './ModuleFrame';
 import MeetingCalendar from './MeetingCalendar';
 import AgendaEducationSchedule from './AgendaEducationSchedule';
+import LmsDailyAttendancePanel from './LmsDailyAttendancePanel';
 import { currentActor, moduleApi, moduleDate } from '../utils/moduleApi';
 
 const titles = {
@@ -44,6 +45,8 @@ const emptyMeeting = {
 };
 
 export default function LearningWorkspace({ mode = 'agenda' }) {
+  const [searchParams] = useSearchParams();
+  const selectedClassId = searchParams.get('class_id');
   const [data, setData] = useState(null);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(true);
@@ -59,7 +62,8 @@ export default function LearningWorkspace({ mode = 'agenda' }) {
   const [scan, setScan] = useState(false);
   const [scanAction, setScanAction] = useState('check_in');
   const [notice, setNotice] = useState('');
-  const [agendaSubView, setAgendaSubView] = useState('schedule'); // 'schedule' | 'sessions'
+  const [agendaSubView, setAgendaSubView] = useState('sessions'); // 'schedule' | 'sessions'
+  const [attendanceView, setAttendanceView] = useState('meeting');
 
   const scannerRef = useRef(null);
 
@@ -69,9 +73,14 @@ export default function LearningWorkspace({ mode = 'agenda' }) {
     try {
       const actor = await currentActor();
       const paths = ['relationships', 'lms_meetings'];
+      if (mode === 'attendance') {
+        const admin = ['admin','super_admin','admin_lms','lms_admin','lpk','akademik','admin_akademik'].includes(actor.role);
+        setAttendanceView(admin ? 'daily' : 'meeting');
+      }
       if (!['profile', 'card', 'agenda', 'kalender'].includes(mode)) {
         paths.push('lms_tasks', 'lms_submissions', 'lms_attendance');
       }
+      if (mode === 'card' && ['peserta_intensif','siswa'].includes(actor.role)) paths.push('lms_student_attendance?action=badge');
       if (mode === 'leaderboard') paths.push('lms_leaderboard');
       const values = await Promise.all(paths.map(p => moduleApi(p)));
       setData(Object.fromEntries(paths.map((p, i) => [p, values[i]])));
@@ -88,9 +97,11 @@ export default function LearningWorkspace({ mode = 'agenda' }) {
     refresh();
   }, [refresh]);
 
-  const teacher = ['sensei', 'admin', 'super_admin'].includes(data?.actor?.role);
+  const teacher = ['sensei', 'sensei_intensif', 'admin', 'super_admin', 'admin_lms', 'lms_admin', 'lpk', 'akademik', 'admin_akademik'].includes(data?.actor?.role);
+  const administrator = ['admin', 'super_admin', 'admin_lms', 'lms_admin', 'lpk', 'akademik', 'admin_akademik'].includes(data?.actor?.role);
   const relations = data?.relationships;
-  const meetings = data?.lms_meetings || [];
+  const meetings = (data?.lms_meetings || []).filter(item => !selectedClassId || String(item.class_id) === selectedClassId);
+  const classAssignments = (relations?.assignments || []).filter(item => Number(item.is_active) === 1 && (!selectedClassId || String(item.class_id) === selectedClassId));
   
   const tasks = (data?.lms_tasks || []).filter(t => {
     let matchCategory = true;
@@ -102,7 +113,7 @@ export default function LearningWorkspace({ mode = 'agenda' }) {
       matchCategory = ['diskusi', 'konsultasi'].includes(t.category);
     }
     const matchSearch = `${t.title} ${t.class_name || ''}`.toLowerCase().includes(search.toLowerCase());
-    return matchCategory && matchSearch;
+    return matchCategory && matchSearch && (!selectedClassId || String(t.class_id) === selectedClassId);
   });
 
   const submissions = data?.lms_submissions || [];
@@ -274,7 +285,7 @@ export default function LearningWorkspace({ mode = 'agenda' }) {
                 }`}
               >
                 <Calendar className="w-4 h-4" />
-                <span>Rencana Penjadwalan Intensif (Tabel)</span>
+                <span>Agenda Program</span>
               </button>
 
               <button
@@ -409,9 +420,9 @@ export default function LearningWorkspace({ mode = 'agenda' }) {
               {teacher && (
                 <button
                   type="button"
-                  disabled={saving || !relations?.assignments?.length}
+                  disabled={saving || !classAssignments.length}
                   className={buttonClass}
-                  onClick={() => setForm({ kind: 'meeting', ...emptyMeeting })}
+                  onClick={() => setForm({ kind: 'meeting', ...emptyMeeting, assignment_id: classAssignments.length === 1 ? String(classAssignments[0].id) : '' })}
                 >
                   <Plus className="w-4 h-4" />
                   <span>Tambah Pertemuan</span>
@@ -609,9 +620,9 @@ export default function LearningWorkspace({ mode = 'agenda' }) {
                   {teacher && (
                     <button
                       type="button"
-                      disabled={saving || !relations?.assignments?.length}
+                      disabled={saving || !classAssignments.length}
                       className={`${buttonClass} mt-5`}
-                      onClick={() => setForm({ kind: 'meeting', ...emptyMeeting })}
+                      onClick={() => setForm({ kind: 'meeting', ...emptyMeeting, assignment_id: classAssignments.length === 1 ? String(classAssignments[0].id) : '' })}
                     >
                       <Plus className="w-4 h-4" />
                       <span>Buat Pertemuan Pertama</span>
@@ -670,6 +681,12 @@ export default function LearningWorkspace({ mode = 'agenda' }) {
               )}
             </div>
 
+            {mode === 'tugas' && relations?.can_manage && (
+              <Link to="/lms/tugas/rekap" className={secondaryButtonClass}>
+                <Download className="w-4 h-4" />
+                Rekap & Ekspor
+              </Link>
+            )}
             {teacher && (
               <button
                 type="button"
@@ -818,6 +835,15 @@ export default function LearningWorkspace({ mode = 'agenda' }) {
             </div>
           </dl>
 
+          {mode === 'card' && data?.['lms_student_attendance?action=badge']?.token && (
+            <div className="mt-5 flex flex-col items-center rounded-2xl border border-dashed border-blue-300 bg-blue-50/60 p-4 print:bg-white">
+              <p className="text-xs font-bold uppercase tracking-wider text-blue-900">QR Absensi ID Card</p>
+              <div className="mt-3 rounded-xl bg-white p-2"><QRCode value={data['lms_student_attendance?action=badge'].token} size={148} /></div>
+              <p className="mt-2 text-[10px] font-mono tracking-widest text-slate-600">{data['lms_student_attendance?action=badge'].token}</p>
+              <p className="mt-1 text-center text-[10px] text-slate-500">QR ini unik untuk kartu siswa Anda. Tunjukkan saat masuk dan pulang.</p>
+            </div>
+          )}
+
           {mode === 'card' && (
             <button
               type="button"
@@ -831,7 +857,14 @@ export default function LearningWorkspace({ mode = 'agenda' }) {
       )}
 
       {/* ATTENDANCE & BARCODE VIEW */}
-      {['attendance', 'barcode'].includes(mode) && (
+      {mode === 'attendance' && administrator && (
+        <div className="flex flex-wrap gap-2 rounded-2xl border border-slate-200 bg-white p-2 shadow-sm">
+          <button type="button" onClick={() => setAttendanceView('daily')} className={`rounded-xl px-4 py-2.5 text-sm font-bold transition ${attendanceView === 'daily' ? 'bg-blue-600 text-white shadow-sm' : 'text-slate-600 hover:bg-slate-50'}`}>Absensi Harian · Kartu</button>
+          <button type="button" onClick={() => setAttendanceView('meeting')} className={`rounded-xl px-4 py-2.5 text-sm font-bold transition ${attendanceView === 'meeting' ? 'bg-blue-600 text-white shadow-sm' : 'text-slate-600 hover:bg-slate-50'}`}>Presensi Pertemuan Kelas</button>
+        </div>
+      )}
+      {mode === 'attendance' && administrator && attendanceView === 'daily' && <LmsDailyAttendancePanel />}
+      {(['attendance', 'barcode'].includes(mode) && !(mode === 'attendance' && administrator && attendanceView === 'daily')) && (
         <section className="space-y-6">
           {teacher ? (
             <div className="rounded-3xl border border-slate-200 bg-white p-6 shadow-sm space-y-4">
@@ -1027,7 +1060,7 @@ export default function LearningWorkspace({ mode = 'agenda' }) {
                       onChange={e => update('assignment_id', e.target.value)}
                     >
                       <option value="">-- Pilih Kelas --</option>
-                      {relations?.assignments?.map(a => (
+                      {classAssignments.map(a => (
                         <option key={a.id} value={a.id}>
                           {a.class_name} · {a.starts_on}–{a.ends_on || 'berjalan'}
                         </option>

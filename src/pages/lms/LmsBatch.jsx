@@ -1,3 +1,5 @@
+import { lmsFetch as fetch } from '../../utils/lmsFetch';
+import { useSearchParams } from 'react-router-dom';
 import { useState, useEffect } from "react";
 import Layout from "../../components/Layout";
 import {
@@ -19,9 +21,10 @@ import Swal from "sweetalert2";
 import agendaHero from "../../assets/lms_agenda_hero_3d.jpg";
 
 export default function LmsBatch() {
+  const [params] = useSearchParams();
   const [batches, setBatches] = useState([]);
   const [programs, setPrograms] = useState([]);
-  const [selectedProgram, setSelectedProgram] = useState("ALL");
+  const [selectedProgram, setSelectedProgram] = useState(() => params.get('program_id') || 'ALL');
   const [searchQuery, setSearchQuery] = useState("");
   const [loading, setLoading] = useState(true);
 
@@ -77,7 +80,7 @@ export default function LmsBatch() {
           <label style="font-weight: bold; margin-top: 6px;">Status Angkatan</label>
           <select id="swal-batch-status" class="swal2-input" style="margin: 0; width: 100%;">
             <option value="active">Sedang Berjalan (Active)</option>
-            <option value="planned">Perencanaan (Pendaftaran Dibuka)</option>
+            <option value="planning">Perencanaan (Pendaftaran Dibuka)</option>
             <option value="completed">Selesai / Lulus</option>
           </select>
         </div>
@@ -156,7 +159,7 @@ export default function LmsBatch() {
           <label style="font-weight: bold; margin-top: 6px;">Status Angkatan</label>
           <select id="swal-edit-batch-status" class="swal2-input" style="margin: 0; width: 100%;">
             <option value="active" ${batch.status === 'active' ? 'selected' : ''}>Sedang Berjalan (Active)</option>
-            <option value="planned" ${batch.status !== 'active' ? 'selected' : ''}>Perencanaan (Pendaftaran Dibuka)</option>
+            <option value="planning" ${batch.status === 'planning' ? 'selected' : ''}>Perencanaan (Pendaftaran Dibuka)</option>
             <option value="completed" ${batch.status === 'completed' ? 'selected' : ''}>Selesai / Lulus</option>
           </select>
         </div>
@@ -243,7 +246,7 @@ export default function LmsBatch() {
   });
 
   const activeBatchesCount = batches.filter(b => b.status === "active").length;
-  const planningBatchesCount = batches.filter(b => b.status !== "active").length;
+  const planningBatchesCount = batches.filter(b => b.status === "planning").length;
 
   return (
     <Layout appearance={{}}>
@@ -393,9 +396,9 @@ export default function LmsBatch() {
                         </div>
                       </td>
                       <td className="px-6 py-4 text-center">
-                        <span className={`px-2.5 py-1 rounded-full text-[10px] font-bold ${batch.status === "active" ? "bg-emerald-50 text-emerald-700 border border-emerald-200" : "bg-amber-50 text-amber-700 border border-amber-200"
+                        <span className={`px-2.5 py-1 rounded-full text-[10px] font-bold ${batch.status === "active" ? "bg-emerald-50 text-emerald-700 border border-emerald-200" : batch.status === "completed" ? "bg-slate-100 text-slate-600 border border-slate-200" : "bg-amber-50 text-amber-700 border border-amber-200"
                           }`}>
-                          {batch.status === "active" ? "Sedang Berjalan" : "Perencanaan"}
+                          {batch.status === "active" ? "Sedang Berjalan" : batch.status === "completed" ? "Selesai" : "Perencanaan"}
                         </span>
                       </td>
                       <td className="px-6 py-4 text-right">

@@ -37,6 +37,9 @@ $conn->query("CREATE TABLE IF NOT EXISTS lms_agenda_pendidikan (
 
 // GET: Ambil daftar agenda pendidikan
 if ($method === 'GET') {
+    if (!rs_admin($actor)) {
+        ac_fail('Agenda program hanya dapat dilihat Admin LMS.', 403);
+    }
     $where = [];
     $params = [];
     
@@ -71,10 +74,10 @@ if ($method === 'GET') {
     exit;
 }
 
-// Hanya pengajar / admin yang dapat mengelola agenda pendidikan
-if (!rs_teacher($actor)) {
+// Agenda pendidikan dan batch dikelola Admin LMS.
+if (!rs_admin($actor)) {
     http_response_code(403);
-    echo json_encode(['status' => 'error', 'message' => 'Hanya pengajar/admin dapat mengelola agenda pendidikan.']);
+    echo json_encode(['status' => 'error', 'message' => 'Agenda program hanya dapat dikelola Admin LMS.']);
     exit;
 }
 

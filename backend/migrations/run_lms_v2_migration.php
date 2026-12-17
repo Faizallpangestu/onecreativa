@@ -1,4 +1,4 @@
-<?php
+<!--  --><?php
 // Runner for LMS Re-architecture v2
 require_once __DIR__ . '/../config/database.php';
 
@@ -16,6 +16,21 @@ if ($conn->multi_query($sql)) {
 } else {
     echo "[ERR] Error creating tables: " . $conn->error . "\n";
 }
+
+$conn->query("CREATE TABLE IF NOT EXISTS lms_student_credentials (
+    user_id INT(10) UNSIGNED NOT NULL PRIMARY KEY,
+    password_hash VARCHAR(255) NULL,
+    must_change_password TINYINT(1) NOT NULL DEFAULT 1,
+    is_active TINYINT(1) NOT NULL DEFAULT 1,
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    CONSTRAINT fk_lms_student_credentials_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci");
+$photoColumn = $conn->query("SHOW COLUMNS FROM peserta_intensif LIKE 'foto_profil'");
+if ($photoColumn && $photoColumn->num_rows === 0) {
+    $conn->query('ALTER TABLE peserta_intensif ADD COLUMN foto_profil VARCHAR(500) NULL');
+}
+echo "[OK] LMS student credentials and registration photo field are ready.\n";
 
 // Check if classes table needs additional foreign keys / columns
 $res = $conn->query("SHOW COLUMNS FROM lms_classes LIKE 'program_id'");

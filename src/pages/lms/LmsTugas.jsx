@@ -1,5 +1,5 @@
 import { useState, useMemo, useEffect, useCallback } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import axios from 'axios';
 import Layout from '../../components/Layout';
 import bannerImg from '../../assets/fuji_pagoda_banner.jpg';
@@ -28,12 +28,10 @@ import {
   Check,
   Award,
   Layers,
-  Sparkles,
   HelpCircle,
   ArrowLeft,
   Edit3,
   MoreVertical,
-  Bot,
   Trophy,
   BookOpen,
   Users,
@@ -48,6 +46,7 @@ import {
 } from 'lucide-react';
 
 export default function LmsTugas() {
+  const navigate = useNavigate();
   // Current Active Tab: 'daftar' (Daftar Jawaban Siswa) | 'detail' (Detail Tugas) | 'hasil' (Hasil & Nilai)
   const [activeMainTab, setActiveMainTab] = useState('daftar');
 
@@ -235,8 +234,8 @@ export default function LmsTugas() {
         await fetchTugasData(taskData.id);
         Swal.fire({
           icon: 'success',
-          title: 'Masuk ke Database & Gradebook!',
-          html: `Nilai <b>${numericScore}/100</b> untuk <b>${student.name}</b> sudah tersimpan di MySQL & otomatis tampil di Gradebook, Nilai Siswa, dan Leaderboard.`,
+          title: 'Draf nilai disimpan',
+          text: 'Buka menu Tugas untuk menerbitkan nilai.',
           toast: true,
           position: 'top-end',
           timer: 2600,
@@ -290,8 +289,8 @@ export default function LmsTugas() {
         );
         Swal.fire({
           icon: 'success',
-          title: 'Nilai & Evaluasi Disimpan ke Gradebook!',
-          text: `Nilai ${finalScore} untuk ${previewStudent.name} telah disimpan ke database MySQL.`,
+          title: 'Draf nilai disimpan',
+          text: 'Buka menu Tugas untuk menerbitkan nilai.',
           timer: 1800,
           showConfirmButton: false
         });
@@ -317,44 +316,6 @@ export default function LmsTugas() {
     document.body.removeChild(element);
   };
 
-  // Simpan Feedback Otomatis untuk siswa kelas yang belum dinilai langsung ke MySQL
-  const handleAiAutoFeedback = async () => {
-    if (!taskData?.id || studentsList.length === 0) {
-      Swal.fire('Belum Ada Siswa', 'Belum ada siswa terdaftar di kelas tugas ini.', 'info');
-      return;
-    }
-    const ungraded = studentsList.filter(
-      (s) => s.status !== 'Sudah Dinilai' && (s.score === '' || s.score === null)
-    );
-    if (ungraded.length === 0) {
-      Swal.fire('Sudah Dinilai Semua', 'Seluruh siswa di kelas tugas ini sudah memiliki nilai.', 'info');
-      return;
-    }
-    const feedbackNote = 'Evaluasi otomatis: Ketepatan materi dan struktur penulisan sudah baik.';
-    try {
-      await Promise.all(
-        ungraded.map((s) =>
-          axios.post('/api/lms_academic.php?action=save_task_grade', {
-            task_id: taskData.id,
-            student_id: s.id,
-            score: 85,
-            feedback: feedbackNote
-          })
-        )
-      );
-      await fetchTugasData(taskData.id);
-      Swal.fire({
-        icon: 'success',
-        title: 'Penilaian Tersimpan ke Gradebook!',
-        html: `${ungraded.length} siswa di kelas <b>${taskData.classRoom}</b> telah dinilai dan masuk ke MySQL Gradebook.`,
-        timer: 2200,
-        showConfirmButton: false
-      });
-    } catch (err) {
-      Swal.fire('Gagal', err.response?.data?.message || 'Gagal menyimpan evaluasi otomatis.', 'error');
-    }
-  };
-
   // Export Rekap Nilai ke Excel
   const handleDownloadRekap = () => {
     try {
@@ -363,7 +324,7 @@ export default function LmsTugas() {
         'ID Siswa': s.studentId,
         'Nama Siswa': s.name,
         'Kelas': s.classRoom,
-        'Status': s.status,
+        'Status': s.publishedAt ? 'Terbit' : s.status === 'Sudah Dinilai' ? 'Draf nilai' : s.status,
         'Nilai': s.score !== '' ? s.score : '-',
         'Berkas Jawaban': s.fileName,
         'Waktu Pengumpulan': s.submittedAt,
@@ -458,28 +419,8 @@ export default function LmsTugas() {
     setIsEditorOpen(true);
   };
 
-  // Open Create Task Modal
   const handleOpenCreate = () => {
-    const defaultClassId =
-      selectedClassFilter !== 'ALL'
-        ? String(selectedClassFilter)
-        : String(classesList[0]?.id || '');
-    setFormTask({
-      title: '',
-      classId: defaultClassId,
-      bab: 'Bab 1 - Hiragana & Aksara Dasar',
-      type: 'Tugas Individu',
-      description: 'Selesaikan lembar latihan modul berikut dengan cermat dan kumpulkan sebelum batas waktu pengumpulan.',
-      startDate: '2026-11-22',
-      startTime: '08:00',
-      deadlineDate: '2026-12-20',
-      deadlineTime: '23:59',
-      showInCalendar: true,
-      totalPoints: 100,
-      fileAttachment: null
-    });
-    setEditorMode('create');
-    setIsEditorOpen(true);
+    navigate('/lms/tugas');
   };
 
   // Save Task (Create or Edit) to MySQL
@@ -561,15 +502,7 @@ export default function LmsTugas() {
             <div className="relative z-10 flex items-center gap-2 flex-wrap">
               <button
                 type="button"
-                onClick={() => {
-                  Swal.fire({
-                    icon: 'info',
-                    title: 'Kembali',
-                    text: 'Kembali ke daftar menu Tugas & Quiz',
-                    timer: 1200,
-                    showConfirmButton: false
-                  });
-                }}
+                onClick={() => navigate('/lms/tugas')}
                 className="px-3.5 py-2 rounded-xl bg-white/95 backdrop-blur-xs border border-slate-200 hover:bg-slate-100 text-slate-700 font-bold text-xs shadow-2xs transition cursor-pointer flex items-center gap-1.5"
               >
                 <ArrowLeft className="w-3.5 h-3.5" />
@@ -1071,7 +1004,7 @@ export default function LmsTugas() {
                                   </div>
                                   <div className="min-w-0 flex-1">
                                     <div className="font-bold text-[11px] text-slate-800 group-hover:text-blue-600 transition truncate flex items-center gap-1.5">
-                                      <span>{s.fileName}</span>
+                                      <span>{s.fileName || (s.submissionId ? 'Jawaban siswa' : 'Belum mengumpulkan')}</span>
                                       <Eye className="w-3.5 h-3.5 text-blue-500 opacity-0 group-hover:opacity-100 transition shrink-0" />
                                     </div>
                                     <div className="text-[10px] text-slate-400">
@@ -1083,11 +1016,11 @@ export default function LmsTugas() {
                               <td className="p-3 whitespace-nowrap">
                                 {s.status === 'Sudah Dinilai' ? (
                                   <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-[#E8F8F0] text-[#1E9E64]">
-                                    Sudah Dinilai
+                                    {s.publishedAt ? 'Nilai terbit' : 'Draf nilai'}
                                   </span>
                                 ) : (
                                   <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-[#FFF4E5] text-[#D97706]">
-                                    Belum Dinilai
+                                    {s.submissionId ? 'Menunggu penilaian' : 'Belum mengumpulkan'}
                                   </span>
                                 )}
                               </td>
@@ -1095,6 +1028,7 @@ export default function LmsTugas() {
                                 <div className="inline-flex items-center gap-1">
                                   <input
                                     type="text"
+                                    disabled={!s.submissionId || Boolean(s.publishedAt)}
                                     value={s.score !== null ? s.score : ''}
                                     onChange={(e) => handleScoreChange(s.id, e.target.value)}
                                     placeholder="-"
@@ -1116,6 +1050,7 @@ export default function LmsTugas() {
                                   </button>
                                   <button
                                     type="button"
+                                    disabled={!s.submissionId || Boolean(s.publishedAt)}
                                     onClick={() => handleSaveStudentGrade(s)}
                                     className="px-3 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-bold text-[11px] shadow-xs transition active:scale-95 cursor-pointer min-w-[55px]"
                                   >
@@ -1291,27 +1226,6 @@ export default function LmsTugas() {
                       </div>
                     ))}
                   </div>
-                </div>
-
-                {/* CARD 3: AI ASSISTANT (PERSIS GAMBAR) */}
-                <div className="bg-gradient-to-br from-indigo-50/90 via-purple-50/60 to-white rounded-3xl border border-purple-200/80 shadow-2xs p-5 space-y-3">
-                  <div className="flex items-center gap-2 text-purple-900 font-extrabold text-sm">
-                    <Bot className="w-4 h-4 text-purple-600" />
-                    <span>AI Assistant</span>
-                  </div>
-
-                  <p className="text-xs text-slate-600 leading-relaxed">
-                    Gunakan AI untuk memberi feedback instan kepada siswa.
-                  </p>
-
-                  <button
-                    type="button"
-                    onClick={handleAiAutoFeedback}
-                    className="w-full py-2.5 rounded-xl bg-gradient-to-r from-purple-600 to-indigo-600 hover:from-purple-700 hover:to-indigo-700 text-white font-extrabold text-xs shadow-md shadow-purple-500/20 transition cursor-pointer flex items-center justify-center gap-2 active:scale-95"
-                  >
-                    <Sparkles className="w-3.5 h-3.5" />
-                    <span>Buat Feedback Otomatis</span>
-                  </button>
                 </div>
 
               </div>

@@ -170,6 +170,12 @@ export default defineConfig({
         secure: false,
         rewrite: (path) => path.replace(/^\/uploads/, '/One-creativa/backend/uploads')
       },
+      '/backend/uploads': {
+        target: 'http://localhost',
+        changeOrigin: true,
+        secure: false,
+        rewrite: (path) => path.replace(/^\/backend\/uploads/, '/One-creativa/backend/uploads')
+      },
       '/jisho': {
         target: 'https://jisho.org',
         changeOrigin: true,

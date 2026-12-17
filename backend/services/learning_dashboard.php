@@ -3,7 +3,7 @@ require_once __DIR__.'/learning.php';
 function ls_dashboard(mysqli $db,array $a):array{
  $meetings=ac_rows($db,'SELECT m.* FROM lms_meetings m WHERE '.rs_meeting_filter($a));
  $tasks=ac_rows($db,'SELECT t.id,t.category FROM lms_tasks t JOIN lms_meetings m ON m.id=t.meeting_id WHERE '.rs_meeting_filter($a));
- $self=$a['role']==='peserta_intensif'?' AND a.siswa_id='.(int)$a['id']:'';
+ $self=rs_learner($a)?' AND a.siswa_id='.(int)$a['id']:'';
  $attendance=ac_rows($db,'SELECT a.*,m.meeting_date,m.title AS meeting_title FROM lms_attendance a JOIN lms_meetings m ON m.id=a.meeting_id WHERE '.rs_meeting_filter($a).$self);
  $subs=ls_submissions($db,$a);$today=date('Y-m-d');$start=(new DateTimeImmutable('monday this week'))->format('Y-m-d');$end=(new DateTimeImmutable($start))->modify('+6 days')->format('Y-m-d');
  $current=array_filter($attendance,fn($r)=>$r['meeting_date']===$today);$count=fn($statuses)=>count(array_filter($current,fn($r)=>in_array($r['status'],$statuses,true)));

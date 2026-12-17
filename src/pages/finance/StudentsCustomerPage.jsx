@@ -662,7 +662,7 @@ export default function StudentsCustomerPage() {
                   </button>
                 </div>
                 <div className="mt-2 flex items-center justify-between text-[11px] text-slate-300">
-                  <span>Secret Key: <code className="text-amber-300 font-mono font-bold bg-slate-900/60 px-1.5 py-0.5 rounded">CREATIVA_SYNC_SECRET_2026</code></span>
+                  <span>Secret Key: <code className="text-amber-300 font-mono font-bold bg-slate-900/60 px-1.5 py-0.5 rounded">Tersimpan di server</code></span>
                   <span className="text-blue-300 font-medium">Header: <code>X-Webhook-Secret</code></span>
                 </div>
               </div>

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { Plus, Trash2, X, CheckCircle2 } from "lucide-react";
-import { budgetImageUrl, formatBudgetMoney } from "../utils/budgetApi";
+import { formatBudgetMoney } from "../utils/budgetApi";
 
 const newItem = () => ({
   key: crypto.randomUUID(),
@@ -19,6 +19,12 @@ export default function BudgetRequestForm({
   onSave,
   onClose,
 }) {
+  const initialAttachments = Array.isArray(initial?.attachments)
+    ? initial.attachments
+    : [
+        ...(initial?.attachment_key ? [{ id: 0, attachment_type: "file", attachment_key: initial.attachment_key, attachment_name: initial.attachment_name }] : []),
+        ...(initial?.attachment_link ? [{ id: 0, attachment_type: "link", attachment_link: initial.attachment_link }] : []),
+      ];
   const [form, setForm] = useState(() => ({
     department_name: initial?.department_name || "",
     requester_name: initial?.requester_name || (initial?.id ? initial?.created_by_name || "" : ""),
@@ -34,9 +40,11 @@ export default function BudgetRequestForm({
       Array.isArray(initial?.items) && initial.items.length > 0
         ? initial.items.map((item) => ({ ...item, key: crypto.randomUUID() }))
         : [newItem()],
-    attachment_link: initial?.attachment_link || "",
+    attachment_links: initialAttachments.filter((item) => item.attachment_type === "link").map((item) => item.attachment_link).filter(Boolean),
+    attachment_link_ids: initialAttachments.filter((item) => item.attachment_type === "link").map((item) => Number(item.id)).filter(Boolean),
+    attachment_keep_ids: initialAttachments.map((item) => Number(item.id)).filter(Boolean),
     attachment_action: "keep",
-    attachment_file: null,
+    attachment_files: [],
     copy_attachment_from: !initial?.id ? initial?.copy_attachment_from : undefined,
   }));
 
@@ -44,41 +52,51 @@ export default function BudgetRequestForm({
     initial?.status === "submitted" || initial?.status === "under_review" ? "submit" : "draft"
   );
 
-  const [imagePreview, setImagePreview] = useState("");
+  const [newLink, setNewLink] = useState("");
   const [attachmentError, setAttachmentError] = useState("");
   const fileInput = useRef(null);
 
   useEffect(() => {
     return () => {
-      if (imagePreview) URL.revokeObjectURL(imagePreview);
     };
-  }, [imagePreview]);
+  }, []);
 
-  const preview = form.attachment_file
-    ? imagePreview
-    : form.attachment_action === "keep" && initial?.attachment_key
-      ? budgetImageUrl(initial.id || initial.copy_attachment_from, initial.attachment_key)
-      : "";
-
-  const selectImage = (event) => {
-    const file = event.target.files?.[0];
-    if (!file) return;
-    if (
-      !["image/jpeg", "image/png", "image/webp"].includes(file.type) ||
-      file.size > 2 * 1024 * 1024 ||
-      !file.size
-    ) {
-      setAttachmentError("Pilih gambar JPG, PNG, atau WebP maksimal 2 MB.");
+  const selectFiles = (event) => {
+    const files = Array.from(event.target.files || []);
+    const invalid = files.find((file) => !["image/jpeg", "image/png", "image/webp", "application/pdf"].includes(file.type) || file.size > 2 * 1024 * 1024 || !file.size);
+    if (invalid || form.attachment_files.length + files.length > 10) {
+      setAttachmentError("Pilih maksimal 10 file JPG, PNG, WebP, atau PDF; masing-masing maksimal 2 MB.");
       event.target.value = "";
       return;
     }
     setAttachmentError("");
-    setImagePreview(URL.createObjectURL(file));
+    setForm((previous) => ({ ...previous, attachment_files: [...previous.attachment_files, ...files], attachment_action: "replace" }));
+    event.target.value = "";
+  };
+
+  const removeExistingAttachment = (attachmentId) => {
     setForm((previous) => ({
       ...previous,
-      attachment_file: file,
-      attachment_action: "upload",
+      attachment_keep_ids: previous.attachment_keep_ids.filter((id) => id !== Number(attachmentId)),
+      attachment_links: previous.attachment_links,
+      attachment_action: "replace",
     }));
+  };
+
+  const addLink = () => {
+    const value = newLink.trim();
+    if (!/^https?:\/\//i.test(value)) {
+      setAttachmentError("Link harus dimulai dengan http:// atau https://.");
+      return;
+    }
+    if (form.attachment_links.includes(value)) return;
+    if (form.attachment_links.length >= 20) {
+      setAttachmentError("Maksimal 20 link referensi.");
+      return;
+    }
+    setAttachmentError("");
+    setForm((previous) => ({ ...previous, attachment_links: [...previous.attachment_links, value], attachment_link_ids: [...previous.attachment_link_ids, 0], attachment_action: "replace" }));
+    setNewLink("");
   };
 
   const updateItem = (key, field, value) =>
@@ -319,13 +337,14 @@ export default function BudgetRequestForm({
                 Tambahkan foto barang, penawaran harga, atau link referensi untuk diperiksa Admin.
               </p>
               <label>
-                Gambar Referensi
+                File Referensi (bisa lebih dari satu)
                 <input
                   ref={fileInput}
                   type="file"
-                  accept="image/jpeg,image/png,image/webp"
+                  multiple
+                  accept="image/jpeg,image/png,image/webp,application/pdf"
                   disabled={saving}
-                  onChange={selectImage}
+                  onChange={selectFiles}
                 />
                 <small>JPG, PNG, atau WebP · maksimal 2 MB</small>
               </label>
@@ -334,44 +353,31 @@ export default function BudgetRequestForm({
                   {attachmentError}
                 </p>
               )}
-              {preview && (
-                <div className="rab-selected-image">
-                  <img src={preview} alt="Pratinjau lampiran RAB" />
-                  <div>
-                    <span>{form.attachment_file?.name || initial?.attachment_name}</span>
-                    <button
-                      type="button"
-                      disabled={saving}
-                      onClick={() => {
-                        setAttachmentError("");
-                        setImagePreview("");
-                        if (fileInput.current) fileInput.current.value = "";
-                        setForm({
-                          ...form,
-                          attachment_file: null,
-                          attachment_action: "remove",
-                        });
-                      }}
-                    >
-                      <Trash2 size={15} /> Hapus gambar
-                    </button>
-                  </div>
+              {initialAttachments.filter((item) => item.attachment_type === "file" && form.attachment_keep_ids.includes(Number(item.id))).map((item) => (
+                <div className="rab-attachment-row" key={`existing-${item.id}-${item.attachment_key || item.attachment_link}`}>
+                  <span>{item.attachment_name || item.attachment_link || "Lampiran tersimpan"}</span>
+                  <button type="button" disabled={saving} onClick={() => removeExistingAttachment(item.id)}><Trash2 size={15} /> Hapus</button>
                 </div>
-              )}
+              ))}
+              {form.attachment_files.map((file, index) => (
+                <div className="rab-attachment-row" key={`${file.name}-${file.size}-${index}`}>
+                  <span>{file.name}</span>
+                  <button type="button" disabled={saving} onClick={() => setForm((previous) => ({ ...previous, attachment_files: previous.attachment_files.filter((_, i) => i !== index), attachment_action: "replace" }))}><Trash2 size={15} /> Hapus</button>
+                </div>
+              ))}
               <label>
-                Link Referensi
-                <input
-                  type="url"
-                  maxLength={2048}
-                  pattern="[hH][tT][tT][pP][sS]?://.*"
-                  placeholder="https://contoh.com/produk-atau-penawaran"
-                  value={form.attachment_link}
-                  disabled={saving}
-                  onChange={(event) =>
-                    setForm({ ...form, attachment_link: event.target.value })
-                  }
-                />
+                Link Referensi (bisa lebih dari satu)
+                <div className="rab-link-entry">
+                  <input type="url" maxLength={2048} placeholder="https://contoh.com/produk-atau-penawaran" value={newLink} disabled={saving} onChange={(event) => setNewLink(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter") { event.preventDefault(); addLink(); } }} />
+                  <button type="button" disabled={saving || !newLink.trim()} onClick={addLink}><Plus size={15} /> Tambah</button>
+                </div>
               </label>
+              {form.attachment_links.map((link, index) => (
+                <div className="rab-attachment-row" key={`${link}-${index}`}>
+                  <span>{link}</span>
+                  <button type="button" disabled={saving} onClick={() => setForm((previous) => ({ ...previous, attachment_links: previous.attachment_links.filter((_, i) => i !== index), attachment_link_ids: previous.attachment_link_ids.filter((_, i) => i !== index), attachment_keep_ids: previous.attachment_keep_ids.filter((id) => id !== previous.attachment_link_ids[index]), attachment_action: "replace" }))}><Trash2 size={15} /> Hapus</button>
+                </div>
+              ))}
             </div>
           </div>
 

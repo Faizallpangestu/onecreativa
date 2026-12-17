@@ -64,43 +64,7 @@ if (strtolower($identifier) === 'telu@creativabridging.com') {
     }
 }
 
-// Auto-seed / ensure admin_lms account if logging in as Admin LMS
-if (strtolower($identifier) === 'admin.lms@creativabridging.com' || strtolower($identifier) === 'admin.lms@onecreativa.com') {
-    try {
-        $rCheck = $conn->query("SELECT id FROM roles WHERE name='admin_lms' LIMIT 1");
-        $rRow = $rCheck ? $rCheck->fetch_assoc() : null;
-        if (!$rRow) {
-            $conn->query("INSERT INTO roles (name, label) VALUES ('admin_lms', 'Admin LMS & Akademik')");
-            $lmsRoleId = (int)$conn->insert_id;
-        } else {
-            $lmsRoleId = (int)$rRow['id'];
-        }
-
-        $targetEmail = strtolower($identifier);
-        $uCheck = $conn->query("SELECT id, password_hash FROM users WHERE LOWER(email)='$targetEmail' LIMIT 1");
-        $uRow = $uCheck ? $uCheck->fetch_assoc() : null;
-        if (!$uRow) {
-            $passHash = password_hash('LmsCreativa2026!', PASSWORD_DEFAULT);
-            $conn->query("INSERT INTO users (email, password_hash, role_id, is_active, created_at, updated_at) VALUES ('$targetEmail', '$passHash', $lmsRoleId, 1, NOW(), NOW())");
-            $lmsUid = (int)$conn->insert_id;
-        } else {
-            $lmsUid = (int)$uRow['id'];
-            if (empty($uRow['password_hash'])) {
-                $passHash = password_hash('LmsCreativa2026!', PASSWORD_DEFAULT);
-                $conn->query("UPDATE users SET role_id=$lmsRoleId, is_active=1, password_hash='$passHash' WHERE id=$lmsUid");
-            } else {
-                $conn->query("UPDATE users SET role_id=$lmsRoleId, is_active=1 WHERE id=$lmsUid");
-            }
-        }
-
-        $eCheck = $conn->query("SELECT id FROM employees WHERE user_id=$lmsUid LIMIT 1");
-        if (!$eCheck || $eCheck->num_rows === 0) {
-            $conn->query("INSERT INTO employees (user_id, employee_code, full_name, gender, position, work_type, join_date, created_at, updated_at) VALUES ($lmsUid, 'LMS-001', 'Administrator LMS LPK', 'Laki-laki', 'Admin LMS & Akademik', 'WFO', CURDATE(), NOW(), NOW())");
-        }
-    } catch (Throwable $e) {
-        error_log("Auto-seed admin_lms user failed: " . $e->getMessage());
-    }
-}
+// Admin LMS accounts and credentials are provisioned from the LMS administration area.
 
 // Auto-seed / ensure default Finance LPK account if missing from users
 if (strtolower($identifier) === 'financelpk@gmail.com') {
@@ -149,43 +113,13 @@ if (strtolower($identifier) === 'financelpk@gmail.com') {
     }
 }
 
-// Auto-sync orphaned active Sensei from lms_sensei if users record is missing
-if (ac_table($conn, 'lms_sensei')) {
-    try {
-        $senseiMaster = ac_one($conn, "SELECT * FROM lms_sensei WHERE status='active' AND (LOWER(TRIM(email))=LOWER(?) OR TRIM(nip)=?) LIMIT 1", [$identifier, $identifier]);
-        if ($senseiMaster && !empty($senseiMaster['email'])) {
-            $sEmail = trim($senseiMaster['email']);
-            $existingSenseiUser = ac_one($conn, "SELECT id FROM users WHERE LOWER(TRIM(email))=LOWER(?) LIMIT 1", [$sEmail]);
-            if (!$existingSenseiUser) {
-                $sRole = ac_one($conn, "SELECT id FROM roles WHERE name='sensei' LIMIT 1");
-                if ($sRole) {
-                    $sRoleId = (int)$sRole['id'];
-                    $sPass = password_hash('creativa2026', PASSWORD_DEFAULT);
-                    ac_query($conn, "INSERT INTO users (email, password_hash, role_id, is_active, created_at, updated_at) VALUES (?, ?, ?, 1, NOW(), NOW())", [$sEmail, $sPass, $sRoleId]);
-                    $sUid = (int)$conn->insert_id;
-                    ac_query($conn, "UPDATE lms_sensei SET user_id=? WHERE id=?", [$sUid, (int)$senseiMaster['id']]);
-                    $sNip = trim($senseiMaster['nip'] ?: ('SN-' . $sUid));
-                    if (ac_one($conn, "SELECT id FROM employees WHERE employee_code=? LIMIT 1", [$sNip])) {
-                        $sNip .= '-' . $sUid;
-                    }
-                    ac_query($conn, "INSERT INTO employees (user_id, employee_code, full_name, gender, position, phone, photo_url, work_type, join_date, created_at, updated_at) VALUES (?, ?, ?, 'Laki-laki', 'Sensei Pengajar Bahasa Jepang', ?, ?, 'WFO', CURDATE(), NOW(), NOW())", [
-                        $sUid,
-                        $sNip,
-                        $senseiMaster['name_romaji'] ?: $sEmail,
-                        $senseiMaster['phone'] ?? '',
-                        $senseiMaster['photo'] ?: null
-                    ]);
-                }
-            }
-        }
-    } catch (Throwable $e) {
-        error_log("Auto-sync lms_sensei user failed: " . $e->getMessage());
-    }
-}
+// Sensei accounts are provisioned by an administrator in LMS > Sensei. Login never creates credentials.
 
 $hasDeletedAt = (bool)ac_one($conn, "SHOW COLUMNS FROM users LIKE 'deleted_at'");
 $delCol = $hasDeletedAt ? ',u.deleted_at' : ',NULL AS deleted_at';
-$select = 'SELECT u.id,u.email,u.password_hash,u.role_id,u.is_active' . $delCol . ',r.name AS role_name FROM users u LEFT JOIN roles r ON r.id=u.role_id';
+$hasMustChange = (bool)ac_one($conn, "SHOW COLUMNS FROM users LIKE 'must_change_password'");
+$mustChangeCol = $hasMustChange ? ',COALESCE(u.must_change_password,0) AS must_change_password' : ',0 AS must_change_password';
+$select = 'SELECT u.id,u.email,u.password_hash,u.role_id,u.is_active' . $mustChangeCol . $delCol . ',r.name AS role_name FROM users u LEFT JOIN roles r ON r.id=u.role_id';
 $rows   = ac_rows($conn, $select . ' WHERE LOWER(TRIM(u.email))=LOWER(?) LIMIT 2', [$identifier]);
 if (!$rows) $rows = ac_rows($conn, $select . ' WHERE EXISTS(SELECT 1 FROM employees e WHERE e.user_id=u.id AND e.employee_code=?) LIMIT 2', [$identifier]);
 if (!$rows && ac_table($conn, 'peserta_intensif')) {
@@ -232,7 +166,14 @@ if ($legacy || password_needs_rehash($user['password_hash'], PASSWORD_DEFAULT))
 
 start_app_session();
 session_regenerate_id(true);
-$_SESSION = ['user_id' => (int)$user['id'], 'csrf_token' => bin2hex(random_bytes(32))];
+$databaseRole = strtolower(trim((string)$user['role_name']));
+$loginRole = in_array($databaseRole, ['sensei','sensei_intensif'], true) ? 'karyawan' : $databaseRole;
+$_SESSION = [
+    'user_id' => (int)$user['id'],
+    'csrf_token' => bin2hex(random_bytes(32)),
+    'auth_context' => 'system',
+    'auth_role_override' => $loginRole !== $databaseRole ? $loginRole : null,
+];
 
 // ── Log successful login ──
 try {
@@ -275,5 +216,6 @@ try {
 }
 
 unset($user['password_hash']);
+$user['role_name'] = $loginRole;
 $user['name'] = $user['full_name'] ?: $user['email'];
 echo json_encode(['status' => 'success', 'message' => 'Login berhasil', 'user' => $user]);

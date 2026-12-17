@@ -69,6 +69,8 @@ function budget_ensure_ready(mysqli $db): void {
             try { $db->query('ALTER TABLE budget_request_items ADD COLUMN approved_amount DECIMAL(15,2) NULL'); } catch (Throwable $ignored) {}
         }
     }
+    require_once __DIR__ . '/budget_schema.php';
+    if (function_exists('install_budget_schema')) install_budget_schema($db);
 }
 
 function budget_text($value, string $label, int $max, bool $required = true): string {
@@ -123,6 +125,9 @@ function budget_read(mysqli $db, int $id): array {
     $request = budget_query($db, "SELECT b.*{$deptSel}{$finSel} FROM budget_requests b{$deptJoin}{$finJoin} WHERE b.id=?", 'i', [$id])->get_result()->fetch_assoc();
     if (!$request) budget_fail('Pengajuan RAB tidak ditemukan.', 404);
     $request['items'] = budget_query($db, 'SELECT * FROM budget_request_items WHERE budget_request_id=? ORDER BY id', 'i', [$id])->get_result()->fetch_all(MYSQLI_ASSOC);
+    $request['attachments'] = ac_table($db, 'budget_request_attachments')
+        ? ac_rows($db, 'SELECT id,attachment_type,attachment_key,attachment_name,attachment_mime,attachment_link,created_at FROM budget_request_attachments WHERE budget_request_id=? ORDER BY id', [$id])
+        : [];
     $request['history'] = budget_query($db, 'SELECT * FROM budget_request_history WHERE budget_request_id=? ORDER BY id DESC', 'i', [$id])->get_result()->fetch_all(MYSQLI_ASSOC);
     if (ac_table($db, 'budget_realizations')) {
         $hasCommitments = ac_table($db, 'budget_commitments');
@@ -211,6 +216,9 @@ function budget_list(mysqli $db, array $filters = []): array {
     foreach ($rows as &$row) {
         $reqId = (int)$row['id'];
         $row['items'] = $itemsByReq[$reqId] ?? [];
+        $row['attachments'] = ac_table($db, 'budget_request_attachments')
+            ? ac_rows($db, 'SELECT id,attachment_type,attachment_key,attachment_name,attachment_mime,attachment_link,created_at FROM budget_request_attachments WHERE budget_request_id=? ORDER BY id', [$reqId])
+            : [];
         if ($row['approved_amount'] !== null) {
             $remCents = ac_cents($row['approved_amount']) - ac_cents($row['committed_amount'] ?? '0.00') - ac_cents($row['realized_amount'] ?? '0.00');
             $row['remaining_amount'] = ac_decimal(max(0, $remCents));
@@ -326,7 +334,7 @@ function budget_mutate(mysqli $db, array $actor, array $data, ?array $upload = n
     }
 
     $validated = in_array($action, ['create', 'save', 'update'], true) ? budget_validate($data) : null;
-    if (!$validated && ($upload || isset($data['attachment_action']) || isset($data['attachment_link']))) {
+    if (!$validated && ($upload || isset($data['attachment_action']) || isset($data['attachment_link']) || isset($data['attachment_links']))) {
         budget_fail('Lampiran hanya dapat diubah saat membuat atau mengedit draft RAB.', 409);
     }
     $newFile = null;
@@ -349,7 +357,7 @@ function budget_mutate(mysqli $db, array $actor, array $data, ?array $upload = n
                 'sssssis', [$key, $validated['title'], $validated['period'], $validated['notes'], $validated['total_amount'], (int)$actor['id'], $actor['name']]);
             $id = (int)$db->insert_id;
             budget_assign_department($db, $id, $data);
-            budget_update_attachment($db, $id, $data, $upload, null, $newFile);
+            budget_update_attachments($db, $id, $data, $upload ? (isset($upload['name']) && is_array($upload['name']) ? $upload : ['name' => [$upload['name'] ?? ''], 'type' => [$upload['type'] ?? ''], 'tmp_name' => [$upload['tmp_name'] ?? ''], 'error' => [$upload['error'] ?? UPLOAD_ERR_NO_FILE], 'size' => [$upload['size'] ?? 0]]) : [], $newFile);
             budget_replace_items($db, $id, $validated['items']);
             budget_history($db, $id, $actor, 'create', null, 'draft');
             if ($submit) {
@@ -421,7 +429,7 @@ function budget_mutate(mysqli $db, array $actor, array $data, ?array $upload = n
                     'ssssi', [$validated['title'], $validated['period'], $validated['notes'], $validated['total_amount'], $id]);
                 budget_replace_items($db, $id, $validated['items']);
                 budget_assign_department($db, $id, $data);
-                budget_update_attachment($db, $id, $data, $upload, $request, $newFile);
+                budget_update_attachments($db, $id, $data, $upload ? (isset($upload['name']) && is_array($upload['name']) ? $upload : ['name' => [$upload['name'] ?? ''], 'type' => [$upload['type'] ?? ''], 'tmp_name' => [$upload['tmp_name'] ?? ''], 'error' => [$upload['error'] ?? UPLOAD_ERR_NO_FILE], 'size' => [$upload['size'] ?? 0]]) : [], $newFile);
 
                 $autoApprove = (($data['auto_approve'] ?? false) === true) && $permissions['can_approve'] && $permissions['can_self_approve'];
                 $submitAfterSave = (($data['submit'] ?? false) === true) || $autoApprove;

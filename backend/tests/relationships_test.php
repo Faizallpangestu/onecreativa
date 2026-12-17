@@ -2,6 +2,7 @@
 if(PHP_SAPI!=='cli'){http_response_code(404);exit;}
 require_once __DIR__.'/../services/learning_dashboard.php';
 require_once __DIR__.'/../services/learning_attendance.php';
+require_once __DIR__.'/../services/lms_classroom.php';
 require_once __DIR__.'/../services/student_billing.php';
 require_once __DIR__.'/../services/matching.php';
 require_once __DIR__.'/../services/accounting_schema.php';
@@ -19,14 +20,28 @@ try{
  $db->query('SET FOREIGN_KEY_CHECKS=0');foreach($schemas as $sql)$db->query($sql);$db->query('SET FOREIGN_KEY_CHECKS=1');
  foreach([[1,'super_admin'],[2,'sensei'],[3,'peserta_intensif'],[4,'finance'],[5,'hr'],[6,'lpk'],[7,'admin']]as [$id,$role])ac_query($db,'INSERT INTO roles(id,name,label) VALUES(?,?,?)',[$id,$role,$role]);
  foreach([[1,1],[2,2],[3,2],[4,3],[5,3],[6,4],[7,5],[8,6],[9,7]]as [$id,$role])ac_query($db,'INSERT INTO users(id,email,password_hash,role_id,is_active) VALUES(?,?,?,?,1)',[$id,'user'.$id.'@example.test',password_hash('release-test-only',PASSWORD_DEFAULT),$role]);
+ ac_query($db,"INSERT INTO lms_sensei(id,user_id,nip,name_romaji,specialization,email,status) VALUES (20,2,'QA20','Sensei A','Bahasa Jepang','user2@example.test','active'),(21,NULL,'QA21','Sensei Belum Terhubung','Bahasa Jepang','unlinked@example.test','active'),(22,3,'QA22','Sensei Cuti','Bahasa Jepang','user3@example.test','leave')");
  ac_query($db,'INSERT INTO peserta_intensif(id,user_id,nama_lengkap,no_wa,email,level,batch) VALUES(1,4,?,?,?,?,?),(2,5,?,?,?,?,?)',['Siswa A','0811111111','a@example.test','N5','Batch A','Siswa B','0822222222','b@example.test','N4','Batch B']);
  $admin=['id'=>1,'role'=>'super_admin','name'=>'Administrator'];$teacher=['id'=>2,'role'=>'sensei','name'=>'Sensei A'];$other=['id'=>3,'role'=>'sensei','name'=>'Sensei B'];$student=['id'=>4,'role'=>'peserta_intensif','name'=>'Siswa A'];$foreign=['id'=>5,'role'=>'peserta_intensif','name'=>'Siswa B'];$today=date('Y-m-d');
  release_check(count(rs_roster($db,$teacher))===0,'No assignments means no global roster');
  $c=rs_admin_mutate($db,$admin,['action'=>'class','code'=>'TEST-A','name'=>'Kelas A','program_code'=>'Japanese','batch'=>'Batch A','level'=>'N5','status'=>'active']);$class=$c['id'];
  release_reject(fn()=>rs_admin_mutate($db,$teacher,['action'=>'class','code'=>'BAD','name'=>'Unauthorized']),403,'Teacher cannot create class relationship');
- $assignment=rs_admin_mutate($db,$admin,['action'=>'assignment','class_id'=>$class,'sensei_user_id'=>2,'starts_on'=>'2026-01-01','ends_on'=>'2030-12-31'])['id'];
+ $directory = array_column(rs_sensei_directory($db), null, 'id');
+ release_check((int)$directory[20]['can_assign']===1&&(int)$directory[21]['can_assign']===0&&(int)$directory[22]['can_assign']===0,'Assignment choices use active linked profiles from the Sensei directory');
+ $assignmentInput=['action'=>'assignment','class_id'=>$class,'sensei_id'=>20,'starts_on'=>'2026-01-01','ends_on'=>'2030-12-31'];
+ $assignment=rs_admin_mutate($db,$admin,$assignmentInput)['id'];
+ release_check((int)ac_one($db,'SELECT sensei_user_id FROM lms_teaching_assignments WHERE id=?',[$assignment])['sensei_user_id']===2,'Assignment resolves the profile to its linked account');
+ release_reject(fn()=>rs_admin_mutate($db,$admin,array_replace($assignmentInput,['sensei_id'=>21])),422,'Unlinked Sensei profile cannot be assigned');
+ release_reject(fn()=>rs_admin_mutate($db,$admin,array_replace($assignmentInput,['sensei_id'=>22])),422,'Inactive Sensei profile cannot be assigned');
  release_reject(fn()=>rs_admin_mutate($db,$admin,['action'=>'assignment','class_id'=>$class,'sensei_user_id'=>6,'starts_on'=>$today]),422,'Finance cannot be assigned as Sensei');
- release_reject(fn()=>rs_admin_mutate($db,$admin,['action'=>'assignment','class_id'=>$class,'sensei_user_id'=>2,'starts_on'=>$today]),409,'Overlapping duplicate assignment rejected');
+ ac_query($db,'UPDATE users SET is_active=0 WHERE id=2');
+ release_reject(fn()=>rs_admin_mutate($db,$admin,$assignmentInput),422,'Server rechecks a Sensei account disabled after the directory was read');
+ ac_query($db,'UPDATE users SET is_active=1 WHERE id=2');
+ release_check(rs_admin_mutate($db,$admin,$assignmentInput)['id']===$assignment,'Resaving the active assignment returns the same record');
+ if(in_array('--sensei-assignment',$argv,true)){
+  echo "PASS: $checks Sensei assignment checks in isolated synthetic database.\n";
+  return;
+ }
  rs_admin_mutate($db,$admin,['action'=>'enrollment','class_id'=>$class,'student_id'=>1,'joined_on'=>'2026-01-01']);
  release_check(count(rs_roster($db,$teacher))===1&&count(rs_roster($db,$other))===0,'Teachers only get assigned enrolled roster');
  release_check(count(rs_roster($db,$student))===1&&count(rs_roster($db,$foreign))===0,'Student roster is personal');
@@ -51,6 +66,30 @@ try{
  ac_query($db,"UPDATE lms_tasks SET due_date='2020-01-01 00:00:00' WHERE id=1");release_reject(fn()=>ls_submit($db,$student,['task_id'=>1,'submission_text'=>'Late']),409,'Deadline enforced server side');
  ac_query($db,'UPDATE lms_attendance_sessions SET issued_at=DATE_SUB(NOW(),INTERVAL 1 DAY),expires_at=DATE_SUB(NOW(),INTERVAL 1 SECOND)');release_reject(fn()=>la_save($db,$student,['meeting_id'=>1,'token'=>$new['token']]),403,'Expired token denied');
  release_check(count(ac_rows($db,'SELECT id FROM accounting_audit_logs'))>=7,'Relationships and learning mutations have atomic actor audit');
+ if(in_array('--learning-flow',$argv,true)){
+  ac_query($db,"INSERT INTO lms_programs(id,code,name) VALUES(1,'QA-INT','QA Intensif'),(2,'QA-OTHER','QA Lain')");
+  ac_query($db,"INSERT INTO lms_batches(id,program_id,batch_code,batch_name) VALUES(1,1,'QA-B1','Batch A'),(2,2,'QA-B2','Batch B')");
+  ac_query($db,"INSERT INTO lms_courses(id,program_id,course_code,title,jlpt_level) VALUES(1,1,'QA-N5','Kurikulum N5','N5'),(2,2,'QA-N4','Kurikulum N4','N4')");
+  ac_query($db,"INSERT INTO lms_modules(id,course_id,module_code,title) VALUES(1,1,'Bab 1','Perkenalan'),(2,2,'Bab 1','Kurikulum lain')");
+  ac_query($db,"INSERT INTO lms_lessons(id,module_id,title) VALUES(1,1,'Salam'),(2,2,'Percakapan lain')");
+  $classInput=['action'=>'class','id'=>$class,'code'=>'TEST-A','name'=>'Kelas A','program_id'=>1,'batch_id'=>1,'course_id'=>1,'status'=>'active'];
+  release_reject(fn()=>rs_admin_mutate($db,$admin,array_replace($classInput,['course_id'=>2])),422,'Class rejects a course from a different program');
+  rs_admin_mutate($db,$admin,$classInput);
+  $learnerClass=lc_class($db,$student,$class);
+  $teacherClass=lc_class($db,$teacher,$class);
+  release_check($learnerClass['course_title']==='Kurikulum N5','Learner sees the course linked to the class');
+  release_reject(fn()=>lc_class($db,$foreign,$class),403,'No classroom access without enrollment');
+  $material=['action'=>'save','title'=>'Salam bahasa Jepang','module_id'=>1,'lesson_id'=>1,'source_url'=>'https://example.test/lesson'];
+  release_reject(fn()=>lc_save($db,$teacher,$teacherClass,array_replace($material,['lesson_id'=>2])),422,'Material cannot use a lesson from another module');
+  $materialId=lc_save($db,$teacher,$teacherClass,$material)['id'];
+  release_check(lc_read($db,$student,$learnerClass)['materials']===[],'An unpublished material is hidden from learners');
+  lc_save($db,$teacher,$teacherClass,['action'=>'visibility','id'=>$materialId,'visible'=>true]);
+  lc_save($db,$student,$learnerClass,['action'=>'complete','material_id'=>$materialId,'completed'=>true]);
+  $courseView=lc_read($db,$student,$learnerClass);
+  release_check(count($courseView['modules'])===1 && $courseView['materials'][0]['completed_at']!==null,'Published material and completed status are read from the server');
+  echo "PASS: $checks class, material, attendance and grading checks in isolated synthetic database.\n";
+  return;
+ }
  // Billing uses the same posting/allocation engine as Finance; receipts alone never reduce AR.
  install_accounting_schema($db);$finance=['id'=>6,'role'=>'finance','name'=>'Finance'];ac_master_mutate($db,$admin,['action'=>'period','month'=>substr($today,0,7),'status'=>'open','reason'=>'Periode pengujian sintetis']);
  ac_query($db,"INSERT INTO billing_invoices(id,tanggal,customer,total,jatuhTempo) VALUES('INV-RELEASE',?,'Siswa A','1000.25',?)",[$today,$today]);

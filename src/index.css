@@ -5,7 +5,9 @@
 /* ========================================
    BASE & RESETS
    ======================================== */
-*, *::before, *::after {
+*,
+*::before,
+*::after {
   box-sizing: border-box;
 }
 
@@ -109,6 +111,7 @@ select,
 .no-scrollbar::-webkit-scrollbar {
   display: none;
 }
+
 /* Hide scrollbar for IE, Edge and Firefox */
 .no-scrollbar {
   -ms-overflow-style: none;
@@ -120,6 +123,7 @@ select,
    Hormati preferensi gerak pengguna (WCAG 2.1 — 2.3.3)
    ======================================== */
 @media (prefers-reduced-motion: reduce) {
+
   *,
   *::before,
   *::after {
@@ -156,14 +160,17 @@ select,
 
 /* ========================================
    TOUCH TARGET — Mobile Accessibility
-   Semua elemen interaktif minimal 44x44px (WCAG 2.5.5)
+   Semua elemen interaktif minimal 44x44px pada perangkat sentuh (WCAG 2.5.5)
    ======================================== */
-button,
-a,
-[role="button"],
-[role="link"] {
-  min-height: 44px;
-  min-width: 44px;
+@media (pointer: coarse) {
+
+  button,
+  a,
+  [role="button"],
+  [role="link"] {
+    min-height: 44px;
+    min-width: 44px;
+  }
 }
 
 /* Override untuk icon-only buttons yang memang kecil secara visual
@@ -174,4 +181,23 @@ a,
   display: inline-flex;
   align-items: center;
   justify-content: center;
+}
+
+/* Sleek thin scrollbar for sidebar & long lists */
+.custom-scrollbar::-webkit-scrollbar {
+  width: 5px;
+  height: 5px;
+}
+
+.custom-scrollbar::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.custom-scrollbar::-webkit-scrollbar-thumb {
+  background-color: rgba(148, 163, 184, 0.38);
+  border-radius: 9999px;
+}
+
+.custom-scrollbar::-webkit-scrollbar-thumb:hover {
+  background-color: rgba(100, 116, 139, 0.55);
 }

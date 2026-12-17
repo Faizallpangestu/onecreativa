@@ -44,10 +44,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'GET') {
             'method' => 'POST',
             'headers' => [
                 'Content-Type' => 'application/json',
-                'X-Webhook-Secret' => 'CREATIVA_SYNC_SECRET_2026'
+                'X-Webhook-Secret' => '<secret yang dikonfigurasi di server>'
             ],
             'sample_payload' => [
-                'secret' => 'CREATIVA_SYNC_SECRET_2026',
                 'student' => [
                     'id' => 101,
                     'nama' => 'Nama Peserta',
@@ -87,7 +86,7 @@ if ($providedSecret !== $EXPECTED_SECRET) {
     echo json_encode([
         'status' => 'error',
         'message' => 'Unauthorized: Webhook secret tidak valid atau belum disertakan.',
-        'hint' => 'Sertakan header X-Webhook-Secret: CREATIVA_SYNC_SECRET_2026 atau ?api_key=CREATIVA_SYNC_SECRET_2026'
+        'hint' => 'Sertakan header X-Webhook-Secret sesuai secret yang dikonfigurasi di server.'
     ]);
     exit;
 }
@@ -135,7 +134,8 @@ try {
         'negara' => "VARCHAR(50) DEFAULT 'Indonesia'",
         'source' => "VARCHAR(50) DEFAULT 'creativabridging.com'",
         'status' => "VARCHAR(50) DEFAULT 'Aktif'",
-        'no_ktp' => 'VARCHAR(50) DEFAULT NULL'
+        'no_ktp' => 'VARCHAR(50) DEFAULT NULL',
+        'foto_profil' => 'VARCHAR(500) DEFAULT NULL'
     ];
     foreach ($columnsToEnsure as $colName => $colDef) {
         if (!isset($existingCols[$colName])) {
@@ -186,6 +186,8 @@ try {
         $rawWebId = (int)($p['id'] ?? $p['web_id'] ?? 0);
         $phone = trim($p['phone'] ?? $p['no_wa'] ?? $p['kontak'] ?? '');
         $email = trim($p['email'] ?? '');
+        $details = is_array($p['details'] ?? null) ? $p['details'] : (json_decode((string)($p['details'] ?? ''), true) ?: []);
+        $photo = trim((string)($p['foto_profil'] ?? $p['fotoProfil'] ?? $p['profile_photo'] ?? $p['photo_url'] ?? $p['profile_picture'] ?? $p['avatar'] ?? $p['foto'] ?? $p['photo'] ?? $details['foto_profil'] ?? $details['fotoProfil'] ?? $details['profile_photo'] ?? $details['photo_url'] ?? $details['profile_picture'] ?? $details['avatar'] ?? $details['foto'] ?? $details['photo'] ?? ''));
         $noKtp = trim($p['noKtp'] ?? $p['no_ktp'] ?? $p['nik'] ?? '');
         $program = trim($p['program'] ?? $p['programMinat'] ?? 'Intensif Offline');
         $rawStatus = trim($p['status'] ?? 'Menunggu Pembayaran');
@@ -232,14 +234,14 @@ try {
         if ($existing) {
             $studentId = (int)$existing['id'];
             $nis = !empty($existing['nis']) ? $existing['nis'] : $nis;
-            $updateStmt = $conn->prepare("UPDATE peserta_intensif SET no_wa=?, email=?, no_ktp=?, program=?, metode_pembayaran=?, total_biaya=?, status=?, kota=?, alamat=?, nis=?, web_id=?, source='creativabridging.com' WHERE id=?");
-            $updateStmt->bind_param("sssssdssssii", $phone, $email, $noKtp, $program, $metodeLabel, $programAmount, $status, $kota, $alamat, $nis, $rawWebId, $studentId);
+            $updateStmt = $conn->prepare("UPDATE peserta_intensif SET no_wa=?, email=?, no_ktp=?, program=?, metode_pembayaran=?, total_biaya=?, status=?, kota=?, alamat=?, nis=?, web_id=?, foto_profil=IF(?<>'',?,foto_profil), source='creativabridging.com' WHERE id=?");
+            $updateStmt->bind_param("sssssdssssissi", $phone, $email, $noKtp, $program, $metodeLabel, $programAmount, $status, $kota, $alamat, $nis, $rawWebId, $photo, $photo, $studentId);
             $updateStmt->execute();
             $updateStmt->close();
             $updatedStudents++;
         } else {
-            $insertStmt = $conn->prepare("INSERT INTO peserta_intensif (nama_lengkap, no_wa, email, no_ktp, program, metode_pembayaran, total_biaya, status, kota, provinsi, negara, alamat, nis, batch, level, web_id, source) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'Jawa Barat', 'Indonesia', ?, ?, ?, 'N5', ?, 'creativabridging.com')");
-            $insertStmt->bind_param("ssssssdsssssi", $name, $phone, $email, $noKtp, $program, $metodeLabel, $programAmount, $status, $kota, $alamat, $nis, $batch, $rawWebId);
+            $insertStmt = $conn->prepare("INSERT INTO peserta_intensif (nama_lengkap, no_wa, email, no_ktp, program, metode_pembayaran, total_biaya, status, kota, provinsi, negara, alamat, nis, batch, level, web_id, foto_profil, source) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'Jawa Barat', 'Indonesia', ?, ?, ?, 'N5', ?, ?, 'creativabridging.com')");
+            $insertStmt->bind_param("ssssssdsssssis", $name, $phone, $email, $noKtp, $program, $metodeLabel, $programAmount, $status, $kota, $alamat, $nis, $batch, $rawWebId, $photo);
             $insertStmt->execute();
             $studentId = $conn->insert_id;
             $insertStmt->close();

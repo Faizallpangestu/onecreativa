@@ -142,7 +142,7 @@ try {
 
         if (!$hasPaidRemote && $rawId > 0) {
             $webIdLike = '%"web_id":' . $rawId . '%';
-            $chkPay = ac_one($conn, "SELECT bp.id FROM billing_pembayaran bp JOIN billing_invoices bi ON bi.id = bp.noInv WHERE (bi.meta_json LIKE ? OR bi.email = ? OR bi.customer = ?) AND LOWER(TRIM(bp.statusVerif)) IN ('terverifikasi', 'verified')", [$webIdLike, $email, $name]);
+            $chkPay = ac_one($conn, "SELECT bp.id FROM billing_pembayaran bp JOIN billing_invoices bi ON bi.id = bp.noInv WHERE (BINARY bi.meta_json LIKE BINARY ? OR BINARY bi.email = BINARY ? OR BINARY bi.customer = BINARY ?) AND LOWER(TRIM(bp.statusVerif)) IN ('terverifikasi', 'verified')", [$webIdLike, $email, $name]);
             if ($chkPay) {
                 $hasPaidRemote = true;
             }

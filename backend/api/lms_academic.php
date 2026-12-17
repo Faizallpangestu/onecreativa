@@ -1,6 +1,9 @@
 <?php
 require_once __DIR__ . '/../config/database.php';
 require_once __DIR__ . '/../services/relationships.php';
+require_once __DIR__ . '/../services/learning.php';
+require_once __DIR__ . '/../services/lms_classroom.php';
+require_once __DIR__ . '/../services/lms_student_accounts.php';
 require_once __DIR__ . '/../services/lms_web_sync.php';
 
 header('Content-Type: application/json; charset=utf-8');
@@ -25,17 +28,6 @@ function lms_ensure_task_columns(mysqli $conn): void {
             @mysqli_query($conn, "ALTER TABLE `lms_tasks` ADD COLUMN `$col` $def");
         }
     }
-    // Kaitkan tugas bawaan tanpa class_id ke kelas N5 Pagi (id=19) jika tersedia
-    @mysqli_query($conn, "UPDATE lms_tasks SET class_id = (SELECT id FROM lms_classes WHERE status <> 'closed' ORDER BY id ASC LIMIT 1) WHERE class_id IS NULL");
-}
-
-function lms_get_default_meeting_id(mysqli $conn): int {
-    $res = $conn->query("SELECT id FROM lms_meetings ORDER BY id ASC LIMIT 1");
-    if ($res && ($row = $res->fetch_assoc())) {
-        return (int)$row['id'];
-    }
-    $conn->query("INSERT INTO lms_meetings (title, description, meeting_date, start_time, end_time, type, duration_hours) VALUES ('Pertemuan Reguler Kelas', 'Pertemuan otomatis untuk tugas kelas', CURDATE(), '08:00:00', '10:00:00', 'Masuk', 2.0)");
-    return (int)$conn->insert_id;
 }
 
 function lms_ensure_gradebook_items(mysqli $conn, int $course_id): array {
@@ -70,8 +62,59 @@ function lms_ensure_gradebook_items(mysqli $conn, int $course_id): array {
 }
 
 $action = $_GET['action'] ?? 'overview';
+$adminActions = [
+    'sync_web_students','students','enrollments','batches','sensei_list','save_sensei','set_sensei_password','set_sensei_access','set_student_password','delete_sensei',
+    'save_program','delete_program','save_batch','delete_batch','save_course','delete_course',
+    'save_module','delete_module','save_lesson','delete_lesson','tugas_list','save_task','delete_task',
+    'save_task_grade','save_gradebook_score','save_gradebook_weights',
+];
+if (in_array($action,$adminActions,true)) {
+    $readOnly = in_array($action,['students','enrollments','batches','sensei_list','tugas_list'],true);
+    if ($_SERVER['REQUEST_METHOD'] !== ($readOnly ? 'GET' : 'POST')) {
+        header('Allow: ' . ($readOnly ? 'GET' : 'POST'));
+        http_response_code(405);
+        echo json_encode(['status'=>'error','message'=>'Metode tidak diizinkan.']);
+        exit;
+    }
+    $adminActor = ed_start($conn);
+    if (!rs_admin($adminActor)) ac_fail('Menu ini dikelola oleh Admin LMS.',403);
+    lms_student_accounts_ensure_schema($conn);
+}
 
 switch ($action) {
+    case 'dashboard_summary':
+        if ($_SERVER['REQUEST_METHOD'] !== 'GET') {
+            header('Allow: GET');
+            http_response_code(405);
+            echo json_encode(['status' => 'error', 'message' => 'Metode tidak diizinkan.']);
+            break;
+        }
+
+        require_once __DIR__ . '/../services/api_session_guard.php';
+        api_session_guard($conn, null);
+
+        $stats = ac_one($conn, <<<'SQL'
+            SELECT
+                (SELECT COUNT(DISTINCT ce.student_id)
+                 FROM lms_class_enrollments ce
+                 JOIN lms_classes c ON c.id = ce.class_id
+                 WHERE ce.status = 'active' AND c.status = 'active'
+                   AND ce.joined_on <= CURDATE()
+                   AND (ce.left_on IS NULL OR ce.left_on >= CURDATE())) AS learning_students,
+                (SELECT COUNT(*) FROM lms_sensei) AS total_sensei,
+                (SELECT COUNT(*) FROM lms_programs) AS total_programs,
+                (SELECT COUNT(*) FROM lms_batches) AS total_batches,
+                (SELECT COUNT(*) FROM lms_classes) AS total_classes,
+                (SELECT COUNT(*) FROM peserta_intensif p
+                 WHERE LOWER(TRIM(p.status)) IN ('aktif', 'active')
+                   AND LOWER(COALESCE(p.program, '')) NOT REGEXP 'alumni|sotsugyo|shotsugyo|matching'
+                   AND (LOWER(COALESCE(p.program, '')) REGEXP 'intensif|talang'
+                        OR LOWER(COALESCE(p.metode_pembayaran, '')) LIKE '%talang%')) AS active_students
+            SQL);
+
+        echo json_encode(['status' => 'success', 'stats' => array_map('intval', $stats)]);
+        break;
+
     case 'sync_web_students':
         $syncRes = lms_sync_students_from_web($conn, true);
         echo json_encode([
@@ -92,14 +135,8 @@ switch ($action) {
         break;
 
     case 'batches':
+        rs_sync_completed_batches($conn);
         $program_id = isset($_GET['program_id']) ? (int)$_GET['program_id'] : null;
-        // Auto-seed real active cohorts if empty
-        $checkBatch = $conn->query("SELECT COUNT(*) as c FROM lms_batches");
-        if ($checkBatch && ($checkBatch->fetch_assoc()['c'] ?? 0) == 0) {
-            $conn->query("INSERT IGNORE INTO lms_batches (id, program_id, batch_code, batch_name, start_date, end_date, status) VALUES
-            (1, 1, 'BATCH-2026-A', 'Angkatan 2026-A (Spring Intensif)', '2026-01-10', '2026-06-30', 'active'),
-            (2, 1, 'BATCH-2026-B', 'Angkatan 2026-B (Autumn Intensif)', '2026-07-01', '2026-12-31', 'active')");
-        }
         $sql = "SELECT b.*, p.name as program_name FROM lms_batches b LEFT JOIN lms_programs p ON b.program_id = p.id";
         if ($program_id) {
             $sql .= " WHERE b.program_id = " . $program_id;
@@ -173,7 +210,8 @@ switch ($action) {
         break;
 
     case 'gradebook':
-        $syncInfo = lms_sync_students_from_web($conn, false);
+        $actor = ed_start($conn);
+        if (!rs_admin($actor)) ac_fail('Gradebook dikelola Admin LMS.',403);
         $course_id = isset($_GET['course_id']) ? max(1, (int)$_GET['course_id']) : 1;
         $classParam = trim((string)($_GET['class_id'] ?? 'ALL_ENROLLED'));
         $classIdFilter = ctype_digit($classParam) ? (int)$classParam : 0;
@@ -240,16 +278,16 @@ switch ($action) {
                         AND LOWER(COALESCE(p.program, '')) NOT LIKE '%shotsugyo%'
                         AND LOWER(COALESCE(p.program, '')) NOT LIKE '%alumni%'
                         AND LOWER(COALESCE(p.program, '')) NOT LIKE '%matching%'
-                        AND (
-                            LOWER(COALESCE(p.program, '')) LIKE '%intensif%'
-                            OR LOWER(COALESCE(p.program, '')) LIKE '%talang%'
-                            OR LOWER(COALESCE(p.metode_pembayaran, '')) LIKE '%talang%'
-                        )
+                        AND LOWER(COALESCE(p.status, '')) NOT LIKE '%alumni%'
+                        AND LOWER(COALESCE(p.status, '')) NOT LIKE '%sotsugyo%'
+                        AND LOWER(COALESCE(p.status, '')) NOT LIKE '%shotsugyo%'
+                        AND LOWER(COALESCE(p.status, '')) NOT LIKE '%matching%'
                        THEN ce.student_id END) AS enrolled_count
             FROM lms_classes c
             LEFT JOIN lms_class_enrollments ce ON ce.class_id = c.id
             LEFT JOIN peserta_intensif p ON p.id = ce.student_id
             WHERE COALESCE(c.status, 'active') <> 'closed'
+              AND (c.course_id = {$course_id} OR c.course_id IS NULL)
             GROUP BY c.id
             ORDER BY c.level DESC, c.name ASC
         ";
@@ -268,7 +306,7 @@ switch ($action) {
             $totalActivities = (int)($actRow['cnt'] ?? 0);
         }
 
-        // Ambil siswa berdasarkan kelasnya masing-masing (lms_class_enrollments), khusus Intensif & Dana Talang
+        // Keep class enrollments authoritative; exclude only completed-out cohorts.
         $programGuard = "
               AND LOWER(COALESCE(p.program, '')) NOT LIKE '%sotsugyo%'
               AND LOWER(COALESCE(p.program, '')) NOT LIKE '%shotsugyo%'
@@ -278,6 +316,8 @@ switch ($action) {
               AND LOWER(COALESCE(p.status, '')) NOT LIKE '%sotsugyo%'
               AND LOWER(COALESCE(p.status, '')) NOT LIKE '%shotsugyo%'
               AND LOWER(COALESCE(p.status, '')) NOT LIKE '%matching%'
+        ";
+        $unassignedProgramGuard = $programGuard . "
               AND (
                   LOWER(COALESCE(p.program, '')) LIKE '%intensif%'
                   OR LOWER(COALESCE(p.program, '')) LIKE '%talang%'
@@ -288,23 +328,24 @@ switch ($action) {
         if ($classParam === 'UNASSIGNED') {
             $studentsSql = "
                 SELECT p.id, p.user_id, p.nis, p.nama_lengkap, p.email, p.level, p.batch, p.program, p.metode_pembayaran, p.status,
-                       NULL AS class_id, 'Belum Masuk Kelas' AS class_name, p.level AS class_level, '' AS schedule_days, '' AS schedule_time
+                       NULL AS class_id, NULL AS course_id, 'Belum Masuk Kelas' AS class_name, p.level AS class_level, '' AS schedule_days, '' AS schedule_time
                 FROM peserta_intensif p
                 LEFT JOIN lms_class_enrollments ce ON ce.student_id = p.id AND LOWER(COALESCE(ce.status, 'active')) IN ('active', 'completed')
                 WHERE ce.id IS NULL
-                  {$programGuard}
+              {$unassignedProgramGuard}
                 ORDER BY p.nama_lengkap ASC
             ";
         } else {
             $classWhere = $classIdFilter > 0 ? " AND c.id = {$classIdFilter}" : "";
             $studentsSql = "
                 SELECT p.id, p.user_id, p.nis, p.nama_lengkap, p.email, p.level, p.batch, p.program, p.metode_pembayaran, p.status,
-                       c.id AS class_id, c.name AS class_name, c.level AS class_level, c.schedule_days, c.schedule_time
+                       c.id AS class_id, c.name AS class_name, c.level AS class_level, c.course_id, c.schedule_days, c.schedule_time
                 FROM lms_class_enrollments ce
                 INNER JOIN lms_classes c ON c.id = ce.class_id
                 INNER JOIN peserta_intensif p ON p.id = ce.student_id
                 WHERE LOWER(COALESCE(ce.status, 'active')) IN ('active', 'completed')
                   AND COALESCE(c.status, 'active') <> 'closed'
+                  AND (c.course_id = {$course_id} OR c.course_id IS NULL)
                   {$classWhere}
                   {$programGuard}
                 ORDER BY c.name ASC, p.nama_lengkap ASC
@@ -328,17 +369,17 @@ switch ($action) {
 
         // Preload Tugas riil dari lms_submissions
         $subMap = [];
-        if ($subRes = $conn->query("SELECT s.siswa_id, AVG(CAST(s.grade AS DECIMAL(5,2))) AS avg_grade, COUNT(*) AS cnt FROM lms_submissions s WHERE s.status = 'graded' AND s.grade IS NOT NULL AND s.grade <> '' GROUP BY s.siswa_id")) {
+        if ($subRes = $conn->query("SELECT s.siswa_id,gp.class_id,AVG(CAST(s.grade AS DECIMAL(5,2))) AS avg_grade,COUNT(*) AS cnt FROM lms_submissions s JOIN lms_grade_publications gp ON gp.submission_id=s.id AND gp.published_at IS NOT NULL JOIN lms_classes c ON c.id=gp.class_id WHERE c.course_id={$course_id} AND s.status='graded' AND s.grade IS NOT NULL AND s.grade<>'' GROUP BY s.siswa_id,gp.class_id")) {
             while ($sr = $subRes->fetch_assoc()) {
-                $subMap[(int)$sr['siswa_id']] = ['avg' => round((float)$sr['avg_grade'], 1), 'cnt' => (int)$sr['cnt']];
+                $subMap[(int)$sr['class_id']][(int)$sr['siswa_id']] = ['avg' => round((float)$sr['avg_grade'], 1), 'cnt' => (int)$sr['cnt']];
             }
         }
 
         // Preload Quiz riil dari lms_quiz_attempts
         $quizMap = [];
-        if ($qzRes = $conn->query("SELECT student_id, AVG(total_score) AS avg_score, COUNT(*) AS cnt FROM lms_quiz_attempts WHERE status IN ('submitted', 'graded') GROUP BY student_id")) {
+        if ($qzRes = $conn->query("SELECT a.student_id,q.class_id,q.assessment_kind,AVG(a.total_score) AS avg_score,COUNT(*) AS cnt FROM lms_quiz_attempts a JOIN lms_quizzes q ON q.id=a.quiz_id JOIN lms_classes c ON c.id=q.class_id WHERE c.course_id={$course_id} AND a.status IN ('submitted','graded') GROUP BY a.student_id,q.class_id,q.assessment_kind")) {
             while ($qr = $qzRes->fetch_assoc()) {
-                $quizMap[(int)$qr['student_id']] = ['avg' => round((float)$qr['avg_score'], 1), 'cnt' => (int)$qr['cnt']];
+                $quizMap[(int)$qr['class_id']][(int)$qr['student_id']][$qr['assessment_kind']] = ['avg' => round((float)$qr['avg_score'], 1), 'cnt' => (int)$qr['cnt']];
             }
         }
 
@@ -397,11 +438,12 @@ switch ($action) {
                 };
 
                 $mTugas = $pickManual('tugas');
-                $sTugas = $pickSource($subMap);
+                $scoreClassId = (int)($st['class_id'] ?? 0);
+                $sTugas = $subMap[$scoreClassId][$uid] ?? null;
                 $tugasScore = $mTugas !== null ? round($mTugas['score'], 1) : ($sTugas !== null ? $sTugas['avg'] : null);
 
                 $mQuiz = $pickManual('quiz');
-                $sQuiz = $pickSource($quizMap);
+                $sQuiz = $quizMap[$scoreClassId][$uid]['quiz'] ?? null;
                 $quizScore = $mQuiz !== null ? round($mQuiz['score'], 1) : ($sQuiz !== null ? $sQuiz['avg'] : null);
 
                 $mKaiwa = $pickManual('kaiwa');
@@ -414,7 +456,8 @@ switch ($action) {
                 $attScore = $mAtt !== null ? round($mAtt['score'], 1) : ($sAtt !== null ? $sAtt['pct'] : null);
 
                 $mUkom = $pickManual('ukom');
-                $ukomScore = $mUkom !== null ? round($mUkom['score'], 1) : null;
+                $sUkom = $quizMap[$scoreClassId][$uid]['ukom'] ?? null;
+                $ukomScore = $mUkom !== null ? round($mUkom['score'], 1) : ($sUkom['avg'] ?? null);
 
                 $scoreMap = [
                     'tugas' => $tugasScore,
@@ -423,6 +466,12 @@ switch ($action) {
                     'kehadiran' => $attScore,
                     'ukom' => $ukomScore,
                 ];
+
+                $hasClass = !empty($st['class_id']);
+                $courseLinked = $hasClass && !empty($st['course_id']);
+                if (!$courseLinked) {
+                    $scoreMap = array_fill_keys(['tugas', 'quiz', 'kaiwa', 'kehadiran', 'ukom'], null);
+                }
 
                 $gradedCount = 0;
                 $weightedSum = 0.0;
@@ -435,7 +484,11 @@ switch ($action) {
                 }
                 $finalGrade = $gradedCount > 0 ? round($weightedSum, 1) : null;
 
-                if ($gradedCount === 0) {
+                if (!$hasClass) {
+                    $statusLabel = 'Belum Masuk Kelas';
+                } elseif (!$courseLinked) {
+                    $statusLabel = 'Kurikulum Belum Terhubung';
+                } elseif ($gradedCount === 0) {
                     $statusLabel = 'Belum Ada Nilai';
                 } elseif ($gradedCount < 5) {
                     $statusLabel = 'Dalam Proses';
@@ -444,14 +497,17 @@ switch ($action) {
                 }
 
                 $doneAct = 0;
-                foreach ($lookupIds as $lid) {
-                    if (isset($actDoneMap[$lid])) {
-                        $doneAct = $actDoneMap[$lid];
-                        break;
+                if ($courseLinked) {
+                    foreach ($lookupIds as $lid) {
+                        if (isset($actDoneMap[$lid])) {
+                            $doneAct = $actDoneMap[$lid];
+                            break;
+                        }
                     }
                 }
-                $actPct = $totalActivities > 0 ? min(100, round(($doneAct / $totalActivities) * 100, 1)) : 0;
-                $certRow = $pickSource($certMap);
+                $studentTotalActivities = $courseLinked ? $totalActivities : 0;
+                $actPct = $studentTotalActivities > 0 ? min(100, round(($doneAct / $studentTotalActivities) * 100, 1)) : 0;
+                $certRow = $courseLinked ? $pickSource($certMap) : null;
 
                 // Kumpulkan feedback yang pernah disimpan
                 $feedback = $mUkom['feedback'] ?? $mTugas['feedback'] ?? $mKaiwa['feedback'] ?? $mQuiz['feedback'] ?? $mAtt['feedback'] ?? '';
@@ -464,6 +520,7 @@ switch ($action) {
                     'level' => $st['class_level'] ?: ($st['level'] ?? 'N5'),
                     'batch' => $st['batch'] ?? '-',
                     'class_id' => !empty($st['class_id']) ? (int)$st['class_id'] : null,
+                    'course_id' => $courseLinked ? (int)$st['course_id'] : null,
                     'class_name' => $st['class_name'] ?: 'Belum Masuk Kelas',
                     'schedule_days' => $st['schedule_days'] ?? '',
                     'schedule_time' => $st['schedule_time'] ?? '',
@@ -482,7 +539,7 @@ switch ($action) {
                     'feedback' => $feedback,
                     'completion' => [
                         'completed_activities' => $doneAct,
-                        'total_activities' => $totalActivities,
+                        'total_activities' => $studentTotalActivities,
                         'activity_percent' => $actPct,
                         'meets_kaiwa' => $kaiwaStars !== null && $kaiwaStars >= 3.8,
                         'meets_attendance' => $attScore !== null && $attScore >= 85,
@@ -500,7 +557,7 @@ switch ($action) {
             'course_id' => $course_id,
             'selected_class_id' => $classParam,
             'passing_grade' => $passingGrade,
-            'sync_info' => $syncInfo,
+            'sync_info' => null,
             'courses' => $courses,
             'classes' => $classes,
             'items' => $items,
@@ -515,7 +572,7 @@ switch ($action) {
             echo json_encode(['status' => 'error', 'message' => 'Method not allowed']);
             break;
         }
-        if (!in_array($actor['role'] ?? '', ['admin', 'super_admin', 'admin_lms', 'lms_admin', 'lpk', 'sensei'], true)) {
+        if (!in_array($actor['role'] ?? '', ['admin', 'super_admin', 'owner', 'director', 'direktur', 'admin_lms', 'lms_admin', 'lpk', 'sensei'], true)) {
             http_response_code(403);
             echo json_encode(['status' => 'error', 'message' => 'Hanya Administrator atau Sensei yang dapat menilai Gradebook.']);
             break;
@@ -529,6 +586,45 @@ switch ($action) {
         if ($student_id <= 0) {
             http_response_code(400);
             echo json_encode(['status' => 'error', 'message' => 'ID siswa tidak valid.']);
+            break;
+        }
+
+        $stmtEnrollment = $conn->prepare("
+            SELECT 1
+            FROM lms_class_enrollments ce
+            JOIN lms_classes c ON c.id = ce.class_id
+            WHERE ce.student_id = ?
+              AND LOWER(COALESCE(ce.status, 'active')) IN ('active', 'completed')
+              AND COALESCE(c.status, 'active') <> 'closed'
+              AND c.course_id = ?
+            LIMIT 1
+        ");
+        $stmtEnrollment->bind_param("ii", $student_id, $course_id);
+        $stmtEnrollment->execute();
+        $isEnrolledInCourse = (bool)$stmtEnrollment->get_result()->fetch_row();
+        $stmtEnrollment->close();
+        if (!$isEnrolledInCourse) {
+            $stmtUnlinked = $conn->prepare("
+                SELECT 1
+                FROM lms_class_enrollments ce
+                JOIN lms_classes c ON c.id = ce.class_id
+                WHERE ce.student_id = ?
+                  AND LOWER(COALESCE(ce.status, 'active')) IN ('active', 'completed')
+                  AND COALESCE(c.status, 'active') <> 'closed'
+                  AND c.course_id IS NULL
+                LIMIT 1
+            ");
+            $stmtUnlinked->bind_param("i", $student_id);
+            $stmtUnlinked->execute();
+            $hasUnlinkedClass = (bool)$stmtUnlinked->get_result()->fetch_row();
+            $stmtUnlinked->close();
+            http_response_code(409);
+            echo json_encode([
+                'status' => 'error',
+                'message' => $hasUnlinkedClass
+                    ? 'Kurikulum kelas belum terhubung. Hubungkan kurikulum kelas sebelum menginput nilai.'
+                    : 'Siswa belum terdaftar pada kelas dengan kurikulum yang dipilih.'
+            ]);
             break;
         }
 
@@ -565,6 +661,14 @@ switch ($action) {
             }
         }
 
+        $student = ac_one($conn,'SELECT user_id,nama_lengkap FROM peserta_intensif WHERE id=?',[$student_id]);
+        $updatedComponents = array_values(array_filter(array_keys($scores), static fn($type) => isset($itemTypeToId[$type]) && $scores[$type] !== null && $scores[$type] !== ''));
+        if (!empty($student['user_id']) && $updatedComponents) {
+            $componentLabels = ['tugas'=>'Tugas','quiz'=>'Kuis','kaiwa'=>'Kaiwa','kehadiran'=>'Kehadiran','ukom'=>'UKOM'];
+            $labels = array_map(static fn($type) => $componentLabels[$type] ?? $type, $updatedComponents);
+            ln_notify_user($conn,(int)$student['user_id'],'gradebook:'.$course_id.':'.$student_id.':'.date('YmdHis'),'Nilai Akademik','Nilai akademik diperbarui','Nilai '.implode(', ',$labels).' telah diperbarui untuk '.$student['nama_lengkap'],'/lms/nilai-siswa','gradebook',$student_id);
+        }
+
         echo json_encode(['status' => 'success', 'message' => 'Nilai Gradebook berhasil disimpan ke database.']);
         break;
 
@@ -575,7 +679,7 @@ switch ($action) {
             echo json_encode(['status' => 'error', 'message' => 'Method not allowed']);
             break;
         }
-        if (!in_array($actor['role'] ?? '', ['admin', 'super_admin', 'admin_lms', 'lms_admin', 'lpk', 'sensei'], true)) {
+        if (!in_array($actor['role'] ?? '', ['admin', 'super_admin', 'owner', 'director', 'direktur', 'admin_lms', 'lms_admin', 'lpk', 'sensei'], true)) {
             http_response_code(403);
             echo json_encode(['status' => 'error', 'message' => 'Hanya Administrator atau Sensei yang dapat mengubah bobot Gradebook.']);
             break;
@@ -602,33 +706,19 @@ switch ($action) {
         break;
 
     case 'tugas_list':
-        lms_sync_students_from_web($conn, false);
+
         lms_ensure_task_columns($conn);
 
         $classParam = trim((string)($_GET['class_id'] ?? 'ALL'));
         $classIdFilter = ctype_digit($classParam) ? (int)$classParam : 0;
 
-        // Daftar kelas aktif beserta jumlah siswa terdaftar (Intensif & Dana Talang)
+        // Daftar kelas beserta jumlah siswa yang terdaftar.
         $classes = [];
         $clsSql = "
             SELECT c.id, c.code, c.name, c.level, c.batch,
-                   COUNT(DISTINCT CASE
-                       WHEN p.id IS NOT NULL
-                        AND LOWER(COALESCE(ce.status, 'active')) IN ('active', 'completed')
-                        AND LOWER(COALESCE(p.program, '')) NOT LIKE '%sotsugyo%'
-                        AND LOWER(COALESCE(p.program, '')) NOT LIKE '%shotsugyo%'
-                        AND LOWER(COALESCE(p.program, '')) NOT LIKE '%alumni%'
-                        AND LOWER(COALESCE(p.program, '')) NOT LIKE '%matching%'
-                        AND (
-                            LOWER(COALESCE(p.program, '')) LIKE '%intensif%'
-                            OR LOWER(COALESCE(p.program, '')) LIKE '%talang%'
-                            OR LOWER(COALESCE(p.metode_pembayaran, '')) LIKE '%talang%'
-                        )
-                       THEN ce.student_id END) AS enrolled_count
+                   COUNT(DISTINCT CASE WHEN LOWER(COALESCE(ce.status, 'active')) IN ('active', 'completed') THEN ce.student_id END) AS enrolled_count
             FROM lms_classes c
             LEFT JOIN lms_class_enrollments ce ON ce.class_id = c.id
-            LEFT JOIN peserta_intensif p ON p.id = ce.student_id
-            WHERE COALESCE(c.status, 'active') <> 'closed'
             GROUP BY c.id
             ORDER BY c.level DESC, c.name ASC
         ";
@@ -639,13 +729,15 @@ switch ($action) {
         }
 
         // Daftar tugas di MySQL
-        $whereTask = $classIdFilter > 0 ? "WHERE t.class_id = {$classIdFilter}" : "";
+        $whereTask = $classIdFilter > 0 ? "WHERE c.id = {$classIdFilter}" : "";
         $tasks = [];
         $tSql = "
-            SELECT t.*, c.name AS class_name, c.level AS class_level, m.title AS meeting_title
+            SELECT t.*, c.id AS class_id, c.name AS class_name, c.level AS class_level, m.title AS meeting_title
             FROM lms_tasks t
-            LEFT JOIN lms_classes c ON c.id = t.class_id
             LEFT JOIN lms_meetings m ON m.id = t.meeting_id
+            LEFT JOIN lms_meeting_assignments ma ON ma.meeting_id=m.id
+            LEFT JOIN lms_teaching_assignments ta ON ta.id=ma.assignment_id
+            LEFT JOIN lms_classes c ON c.id=ta.class_id
             {$whereTask}
             ORDER BY t.id DESC
         ";
@@ -661,22 +753,14 @@ switch ($action) {
                         SELECT p.id AS student_id, p.nis, p.nama_lengkap, p.email, p.level, p.batch,
                                c.id AS class_id, c.name AS class_name,
                                s.id AS submission_id, s.submission_text, s.submission_file,
-                               s.status AS sub_status, s.grade, s.feedback, s.submitted_at
+                               s.grade, s.feedback, s.submitted_at, gp.published_at
                         FROM lms_class_enrollments ce
                         INNER JOIN lms_classes c ON c.id = ce.class_id
                         INNER JOIN peserta_intensif p ON p.id = ce.student_id
-                        LEFT JOIN lms_submissions s ON s.task_id = {$taskId} AND s.siswa_id = p.id
+                        LEFT JOIN lms_submissions s ON s.task_id = {$taskId} AND s.siswa_id = p.user_id
+                        LEFT JOIN lms_grade_publications gp ON gp.submission_id = s.id
                         WHERE ce.class_id = {$taskClassId}
-                          AND LOWER(COALESCE(ce.status, 'active')) IN ('active', 'completed')
-                          AND LOWER(COALESCE(p.program, '')) NOT LIKE '%sotsugyo%'
-                          AND LOWER(COALESCE(p.program, '')) NOT LIKE '%shotsugyo%'
-                          AND LOWER(COALESCE(p.program, '')) NOT LIKE '%alumni%'
-                          AND LOWER(COALESCE(p.program, '')) NOT LIKE '%matching%'
-                          AND (
-                              LOWER(COALESCE(p.program, '')) LIKE '%intensif%'
-                              OR LOWER(COALESCE(p.program, '')) LIKE '%talang%'
-                              OR LOWER(COALESCE(p.metode_pembayaran, '')) LIKE '%talang%'
-                          )
+                          AND (LOWER(COALESCE(ce.status, 'active')) IN ('active', 'completed') OR s.id IS NOT NULL)
                         ORDER BY p.nama_lengkap ASC
                     ";
                     if ($sRes = $conn->query($subSql)) {
@@ -684,16 +768,17 @@ switch ($action) {
                             $hasScore = $sr['grade'] !== null && $sr['grade'] !== '';
                             $subRows[] = [
                                 'id' => (int)$sr['student_id'],
-                                'studentId' => $sr['nis'] ?: ('TGCJ' . str_pad((string)$sr['student_id'], 4, '0', STR_PAD_LEFT)),
+                                'studentId' => $sr['nis'] ?? '',
                                 'name' => $sr['nama_lengkap'],
                                 'email' => $sr['email'] ?? '',
                                 'classRoom' => $sr['class_name'],
                                 'classId' => (int)$sr['class_id'],
                                 'submissionId' => !empty($sr['submission_id']) ? (int)$sr['submission_id'] : null,
                                 'submissionText' => $sr['submission_text'] ?? '',
-                                'fileName' => $sr['submission_file'] ?: ('Tugas_' . str_replace(' ', '_', $sr['nama_lengkap']) . '.pdf'),
+                                'fileName' => $sr['submission_file'] ?? '',
                                 'submittedAt' => !empty($sr['submitted_at']) ? date('d M Y, H:i', strtotime($sr['submitted_at'])) : 'Belum Mengumpulkan',
                                 'status' => $hasScore ? 'Sudah Dinilai' : (!empty($sr['submission_id']) ? 'Menunggu Dinilai' : 'Belum Dinilai'),
+                                'publishedAt' => $sr['published_at'],
                                 'score' => $hasScore ? (float)$sr['grade'] : '',
                                 'feedback' => $sr['feedback'] ?? ''
                             ];
@@ -717,7 +802,7 @@ switch ($action) {
                     'subtitle' => $tRow['subtitle'] ?: ($tRow['description'] ? mb_substr($tRow['description'], 0, 120) : ''),
                     'description' => $tRow['description'] ?? '',
                     'classId' => $taskClassId,
-                    'classRoom' => $tRow['class_name'] ?: 'N5 Pagi',
+                    'classRoom' => $tRow['class_name'] ?: 'Kelas belum terhubung',
                     'type' => $tRow['task_type'] ?: 'Tugas Individu',
                     'category' => $tRow['category'] ?: 'tugas',
                     'totalPoints' => (int)($tRow['total_points'] ?: 100),
@@ -742,13 +827,13 @@ switch ($action) {
         break;
 
     case 'save_task':
-        $actor = ed_start($conn);
+        $actor = $adminActor;
         if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
             http_response_code(405);
             echo json_encode(['status' => 'error', 'message' => 'Method not allowed']);
             break;
         }
-        if (!in_array($actor['role'] ?? '', ['admin', 'super_admin', 'admin_lms', 'lms_admin', 'lpk', 'sensei'], true)) {
+        if (!in_array($actor['role'] ?? '', ['admin', 'super_admin', 'owner', 'director', 'direktur', 'admin_lms', 'lms_admin', 'lpk', 'sensei'], true)) {
             http_response_code(403);
             echo json_encode(['status' => 'error', 'message' => 'Hanya Administrator atau Sensei yang dapat mengelola tugas.']);
             break;
@@ -772,12 +857,17 @@ switch ($action) {
         }
 
         if ($id > 0) {
+            $currentTask = ls_task($conn,$actor,$id,true);
+            if ((int)$currentTask['class_id'] !== $classId) ac_fail('Kelas mengikuti pertemuan yang dipilih saat tugas dibuat.',409);
             $stmtUpd = $conn->prepare("UPDATE lms_tasks SET class_id=?, title=?, subtitle=?, description=?, task_type=?, total_points=?, due_date=? WHERE id=?");
             $stmtUpd->bind_param("issssisi", $classId, $title, $subtitle, $description, $taskType, $totalPoints, $dueSql, $id);
             $stmtUpd->execute();
             $stmtUpd->close();
         } else {
-            $meetingId = lms_get_default_meeting_id($conn);
+            if (empty($input['meeting_id'])) ac_fail('Buat tugas melalui menu Tugas agar dapat memilih pertemuan kelas.');
+            $meetingId = ac_id($input['meeting_id'],'Pertemuan');
+            $meeting = rs_meeting($conn,$actor,$meetingId,true);
+            if ((int)$meeting['class_id'] !== $classId) ac_fail('Pertemuan tidak berada di kelas yang dipilih.',409);
             $stmtIns = $conn->prepare("INSERT INTO lms_tasks (meeting_id, class_id, title, subtitle, description, due_date, category, task_type, total_points, status) VALUES (?, ?, ?, ?, ?, ?, 'tugas', ?, ?, 'Aktif')");
             $stmtIns->bind_param("iisssssi", $meetingId, $classId, $title, $subtitle, $description, $dueSql, $taskType, $totalPoints);
             $stmtIns->execute();
@@ -795,7 +885,7 @@ switch ($action) {
             echo json_encode(['status' => 'error', 'message' => 'Method not allowed']);
             break;
         }
-        if (!in_array($actor['role'] ?? '', ['admin', 'super_admin', 'admin_lms', 'lms_admin', 'lpk', 'sensei'], true)) {
+        if (!in_array($actor['role'] ?? '', ['admin', 'super_admin', 'owner', 'director', 'direktur', 'admin_lms', 'lms_admin', 'lpk', 'sensei'], true)) {
             http_response_code(403);
             echo json_encode(['status' => 'error', 'message' => 'Akses ditolak.']);
             break;
@@ -807,138 +897,24 @@ switch ($action) {
             echo json_encode(['status' => 'error', 'message' => 'ID tugas tidak valid.']);
             break;
         }
-        $stmtDelT = $conn->prepare("DELETE FROM lms_tasks WHERE id = ?");
-        $stmtDelT->bind_param("i", $id);
-        $stmtDelT->execute();
-        echo json_encode(['status' => 'success', 'message' => 'Tugas berhasil dihapus.']);
-        break;
+        ac_fail('Riwayat tugas dan jawaban dipertahankan.',409);
 
     case 'save_task_grade':
-        $actor = ed_start($conn);
-        if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
-            http_response_code(405);
-            echo json_encode(['status' => 'error', 'message' => 'Method not allowed']);
-            break;
-        }
-        if (!in_array($actor['role'] ?? '', ['admin', 'super_admin', 'admin_lms', 'lms_admin', 'lpk', 'sensei'], true)) {
-            http_response_code(403);
-            echo json_encode(['status' => 'error', 'message' => 'Hanya Administrator atau Sensei yang dapat menilai tugas.']);
-            break;
-        }
         $input = json_decode(file_get_contents('php://input'), true) ?: $_POST;
-        $taskId = (int)($input['task_id'] ?? 0);
-        $studentId = (int)($input['student_id'] ?? 0);
-        $score = $input['score'] ?? null;
-        $feedback = trim((string)($input['feedback'] ?? ''));
-
-        if ($taskId <= 0 || $studentId <= 0 || $score === null || $score === '' || !is_numeric($score)) {
-            http_response_code(400);
-            echo json_encode(['status' => 'error', 'message' => 'Task ID, Siswa ID, dan nilai angka (0-100) wajib diisi.']);
-            break;
-        }
-        $scoreNum = round((float)$score, 2);
-        if ($scoreNum < 0 || $scoreNum > 100) {
-            http_response_code(400);
-            echo json_encode(['status' => 'error', 'message' => 'Nilai harus berada antara 0 sampai 100.']);
-            break;
-        }
-        $gradeStr = rtrim(rtrim(number_format($scoreNum, 2, '.', ''), '0'), '.');
-
-        // Cek apakah sudah ada submission siswa di lms_submissions
-        $chkSub = $conn->prepare("SELECT id FROM lms_submissions WHERE task_id = ? AND siswa_id = ? LIMIT 1");
-        $chkSub->bind_param("ii", $taskId, $studentId);
-        $chkSub->execute();
-        $subRow = $chkSub->get_result()->fetch_assoc();
-        $chkSub->close();
-
-        if ($subRow) {
-            $subId = (int)$subRow['id'];
-            $updSub = $conn->prepare("UPDATE lms_submissions SET grade = ?, feedback = ?, status = 'graded' WHERE id = ?");
-            $updSub->bind_param("ssi", $gradeStr, $feedback, $subId);
-            $updSub->execute();
-            $updSub->close();
-        } else {
-            $subText = 'Penilaian tugas oleh pengajar';
-            $insSub = $conn->prepare("INSERT INTO lms_submissions (task_id, siswa_id, submission_text, status, grade, feedback) VALUES (?, ?, ?, 'graded', ?, ?)");
-            $insSub->bind_param("iisss", $taskId, $studentId, $subText, $gradeStr, $feedback);
-            $insSub->execute();
-            $insSub->close();
-        }
-
-        // Hapus override manual kolom 'tugas' agar Gradebook otomatis membaca rata-rata riil terbaru dari lms_submissions
-        $conn->query("DELETE g FROM lms_gradebook_grades g JOIN lms_gradebook_items i ON i.id = g.item_id WHERE g.user_id = {$studentId} AND i.item_type = 'tugas'");
-
-        echo json_encode([
-            'status' => 'success',
-            'message' => 'Nilai tugas disimpan ke database dan langsung tersinkron ke Gradebook.',
-            'grade' => $gradeStr
-        ]);
+        $taskId = ac_id($input['task_id'] ?? null,'Tugas');
+        $studentId = ac_id($input['student_id'] ?? null,'Siswa');
+        $submission = ac_one($conn,'SELECT s.id FROM lms_submissions s JOIN peserta_intensif p ON p.user_id=s.siswa_id WHERE s.task_id=? AND p.id=? ORDER BY s.id DESC LIMIT 1',[$taskId,$studentId]);
+        if (!$submission) ac_fail('Siswa belum mengumpulkan jawaban tugas ini.',409);
+        $grade = ls_grade($conn,$adminActor,['submission_id'=>(int)$submission['id'],'grade'=>$input['score']??null,'feedback'=>$input['feedback']??'']);
+        ed_respond(200,['status'=>'success','message'=>'Nilai tersimpan sebagai draf. Terbitkan dari menu Tugas.','data'=>$grade]);
         break;
 
     case 'save_ukom_attempt':
-        $actor = ed_start($conn);
-        if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
-            http_response_code(405);
-            echo json_encode(['status' => 'error', 'message' => 'Method not allowed']);
-            break;
-        }
-        $input = json_decode(file_get_contents('php://input'), true) ?: $_POST;
-        $courseId = max(1, (int)($input['course_id'] ?? 1));
-        $scoreNum = isset($input['score']) ? round((float)$input['score'], 2) : -1;
-        $feedback = trim((string)($input['feedback'] ?? 'Hasil Ujian Kompetensi (UKOM)'));
-
-        if ($scoreNum < 0 || $scoreNum > 100) {
-            http_response_code(400);
-            echo json_encode(['status' => 'error', 'message' => 'Skor UKOM tidak valid (0-100).']);
-            break;
-        }
-
-        // Tentukan student_id dari payload (untuk admin/sensei) atau akun peserta yang sedang login
-        $studentId = (int)($input['student_id'] ?? 0);
-        if (($actor['role'] ?? '') === 'peserta_intensif' || $studentId <= 0) {
-            $actorUid = (int)($actor['id'] ?? 0);
-            $actorEmail = trim((string)($actor['email'] ?? ''));
-            $stFind = $conn->prepare("SELECT id FROM peserta_intensif WHERE user_id = ? OR (email <> '' AND LOWER(email) = LOWER(?)) ORDER BY id DESC LIMIT 1");
-            $stFind->bind_param("is", $actorUid, $actorEmail);
-            $stFind->execute();
-            if ($fRow = $stFind->get_result()->fetch_assoc()) {
-                $studentId = (int)$fRow['id'];
-            }
-            $stFind->close();
-        }
-
-        if ($studentId <= 0) {
-            echo json_encode(['status' => 'success', 'synced' => false, 'message' => 'Hasil ujian ditampilkan (akun penguji/non-peserta tidak disimpan ke baris siswa).']);
-            break;
-        }
-
-        lms_ensure_gradebook_items($conn, $courseId);
-        $itQ = $conn->prepare("SELECT id FROM lms_gradebook_items WHERE course_id = ? AND item_type = 'ukom' LIMIT 1");
-        $itQ->bind_param("i", $courseId);
-        $itQ->execute();
-        $ukomItem = $itQ->get_result()->fetch_assoc();
-        $itQ->close();
-
-        if ($ukomItem) {
-            $itemId = (int)$ukomItem['id'];
-            $actorId = (int)($actor['id'] ?? 0);
-            $up = $conn->prepare("INSERT INTO lms_gradebook_grades (user_id, item_id, score, feedback, graded_by, graded_at) VALUES (?, ?, ?, ?, ?, NOW()) ON DUPLICATE KEY UPDATE score = VALUES(score), feedback = VALUES(feedback), graded_by = VALUES(graded_by), graded_at = NOW()");
-            $up->bind_param("iidsi", $studentId, $itemId, $scoreNum, $feedback, $actorId);
-            $up->execute();
-            $up->close();
-        }
-
-        echo json_encode([
-            'status' => 'success',
-            'synced' => true,
-            'student_id' => $studentId,
-            'score' => $scoreNum,
-            'message' => 'Skor UKOM berhasil disinkronkan ke Gradebook.'
-        ]);
-        break;
+        ed_start($conn);
+        ac_fail('Gunakan halaman Ujian Kompetensi untuk mengirim jawaban dan melihat hasil.',410);
 
     case 'leaderboard':
-        lms_sync_students_from_web($conn, false);
+
         $classParam = trim((string)($_GET['class_id'] ?? 'ALL_ENROLLED'));
         $classIdFilter = ctype_digit($classParam) ? (int)$classParam : 0;
 
@@ -1136,7 +1112,6 @@ switch ($action) {
         break;
 
     case 'enrollments':
-        lms_sync_students_from_web($conn, false);
         // Ambil data enrollment nyata yang terdaftar di kelas (khusus Program Intensif & Dana Talang)
         $sql = "
             SELECT 
@@ -1146,18 +1121,18 @@ switch ($action) {
                 p.email as student_email,
                 c.id as class_id,
                 c.name as class_name,
-                COALESCE(co.id, 1) as course_id,
-                COALESCE(co.title, 'Bahasa Jepang Dasar (JF Standard A1 / JLPT N5)') as course_title,
+                co.id as course_id,
+                co.title as course_title,
                 COALESCE(co.jf_standard_level, 'A1') as jf_standard_level,
                 COALESCE(co.jlpt_level, c.level, 'N5') as jlpt_level,
                 COALESCE(ce.status, 'active') as status,
-                COALESCE(e.progress_percent, 75.0) as progress_percent,
+                e.progress_percent as progress_percent,
                 COALESCE(ce.joined_on, CURDATE()) as enrolled_at
             FROM lms_class_enrollments ce
             JOIN peserta_intensif p ON p.id = ce.student_id
             JOIN lms_classes c ON c.id = ce.class_id
-            LEFT JOIN lms_courses co ON co.id = 1
-            LEFT JOIN lms_enrollments e ON (e.class_id = ce.class_id AND (e.user_id = p.user_id OR e.user_id = p.id))
+            LEFT JOIN lms_courses co ON co.id = c.course_id
+            LEFT JOIN lms_enrollments e ON e.class_id = ce.class_id AND e.user_id = p.user_id AND e.course_id = c.course_id
             WHERE LOWER(COALESCE(p.program, '')) NOT LIKE '%sotsugyo%'
               AND LOWER(COALESCE(p.program, '')) NOT LIKE '%shotsugyo%'
               AND LOWER(COALESCE(p.program, '')) NOT LIKE '%alumni%'
@@ -1181,71 +1156,28 @@ switch ($action) {
         break;
 
     case 'save_enrollment':
-        $input = json_decode(file_get_contents('php://input'), true) ?: $_POST;
-        $studentName = trim($input['student_name'] ?? '');
-        $studentId = (int)($input['student_id'] ?? 0);
-        $classId = (int)($input['class_id'] ?? 0);
-        $className = trim($input['class_name'] ?? '');
-        $status = $input['status'] ?? 'active';
-
-        if ($studentId <= 0 && !empty($studentName)) {
-            $pCheck = $conn->query("SELECT id FROM peserta_intensif WHERE nama_lengkap LIKE '%" . $conn->real_escape_string($studentName) . "%' LIMIT 1");
-            if ($pCheck && $pRow = $pCheck->fetch_assoc()) {
-                $studentId = (int)$pRow['id'];
-            }
-        }
-
-        if ($classId <= 0 && !empty($className)) {
-            $cCheck = $conn->query("SELECT id FROM lms_classes WHERE name LIKE '%" . $conn->real_escape_string($className) . "%' LIMIT 1");
-            if ($cCheck && $cRow = $cCheck->fetch_assoc()) {
-                $classId = (int)$cRow['id'];
-            }
-        }
-
-        if ($classId <= 0) {
-            $classId = (int)($conn->query("SELECT id FROM lms_classes LIMIT 1")->fetch_assoc()['id'] ?? 19);
-        }
-
-        if ($studentId > 0 && $classId > 0) {
-            $checkEnr = $conn->query("SELECT id FROM lms_class_enrollments WHERE student_id=$studentId AND class_id=$classId");
-            if ($checkEnr && $checkEnr->num_rows > 0) {
-                $eId = (int)$checkEnr->fetch_assoc()['id'];
-                $conn->query("UPDATE lms_class_enrollments SET status='$status' WHERE id=$eId");
-            } else {
-                $conn->query("INSERT INTO lms_class_enrollments (class_id, student_id, joined_on, status, enrolled_by) VALUES ($classId, $studentId, CURDATE(), '$status', 1)");
-            }
-            echo json_encode(['status' => 'success', 'message' => 'Siswa berhasil di-enroll ke kelas']);
-        } else {
-            echo json_encode(['status' => 'error', 'message' => 'Siswa tidak ditemukan atau belum terdaftar di database']);
-        }
+        $actor = ed_start($conn);
+        if ($_SERVER['REQUEST_METHOD'] !== 'POST') ac_fail('Metode tidak diizinkan.',405);
+        $input = json_decode(file_get_contents('php://input'),true);
+        if (!is_array($input)) ac_fail('Data pendaftaran tidak valid.');
+        $input['action'] = 'enrollment';
+        ed_respond(200,['status'=>'success','data'=>rs_admin_mutate($conn,$actor,$input)]);
         break;
 
     case 'delete_enrollment':
-        $input = json_decode(file_get_contents('php://input'), true) ?: $_POST;
-        $id = (int)($input['id'] ?? $input['enrollment_id'] ?? $_GET['id'] ?? 0);
-        $studentId = (int)($input['student_id'] ?? 0);
-        if ($id > 0) {
-            $conn->query("DELETE FROM lms_class_enrollments WHERE id=$id OR student_id=$id");
-            if ($studentId > 0) {
-                $conn->query("DELETE FROM lms_class_enrollments WHERE student_id=$studentId");
-            }
-            $conn->query("DELETE FROM lms_enrollments WHERE id=$id OR user_id=$id");
-            echo json_encode(['status' => 'success', 'message' => 'Siswa berhasil di-unenroll dari kelas']);
-        } else {
-            echo json_encode(['status' => 'error', 'message' => 'ID enrollment tidak valid']);
-        }
+        $actor = ed_start($conn);
+        if ($_SERVER['REQUEST_METHOD'] !== 'POST') ac_fail('Metode tidak diizinkan.',405);
+        if (!rs_admin($actor)) ac_fail('Pendaftaran dikelola Admin LMS.',403);
+        $input = json_decode(file_get_contents('php://input'),true);
+        $id = ac_id($input['id'] ?? $input['enrollment_id'] ?? null,'Pendaftaran');
+        $enrollment = ac_one($conn,'SELECT class_id,student_id,joined_on FROM lms_class_enrollments WHERE id=?',[$id]);
+        if (!$enrollment) ac_fail('Pendaftaran tidak ditemukan.',404);
+        $data = rs_admin_mutate($conn,$actor,[...$enrollment,'action'=>'enrollment','status'=>'withdrawn','left_on'=>max($enrollment['joined_on'],date('Y-m-d'))]);
+        ed_respond(200,['status'=>'success','data'=>$data]);
         break;
 
     case 'delete_sensei':
-        $input = json_decode(file_get_contents('php://input'), true) ?: $_POST;
-        $id = (int)($input['id'] ?? $_GET['id'] ?? 0);
-        if ($id > 0) {
-            $conn->query("DELETE FROM lms_sensei WHERE id=$id");
-            echo json_encode(['status' => 'success', 'message' => 'Data Sensei berhasil dihapus']);
-        } else {
-            echo json_encode(['status' => 'error', 'message' => 'ID sensei tidak valid']);
-        }
-        break;
+        ac_fail('Data sensei mengikuti profil karyawan dan tidak dapat dihapus dari LMS. Ubah role atau status dari Manajemen Karyawan.',409);
 
     case 'save_program':
         $input = json_decode(file_get_contents('php://input'), true) ?: $_POST;
@@ -1255,6 +1187,8 @@ switch ($action) {
         $target_level = $input['target_level'] ?? 'N5';
         $description = $input['description'] ?? '';
         $status = $input['status'] ?? 'active';
+        if ($status === 'planned') $status = 'planning';
+        if (!in_array($status,['planning','active','completed'],true)) ac_fail('Status batch tidak valid.');
 
         if (empty($name)) {
             echo json_encode(['status' => 'error', 'message' => 'Nama program wajib diisi']);
@@ -1276,6 +1210,11 @@ switch ($action) {
         $input = json_decode(file_get_contents('php://input'), true) ?: $_POST;
         $id = (int)($input['id'] ?? $_GET['id'] ?? 0);
         if ($id > 0) {
+            if (ac_one($conn,'SELECT id FROM lms_batches WHERE program_id=? LIMIT 1',[$id]) ||
+                ac_one($conn,'SELECT id FROM lms_courses WHERE program_id=? LIMIT 1',[$id]) ||
+                ac_one($conn,'SELECT id FROM lms_classes WHERE program_id=? LIMIT 1',[$id])) {
+                ac_fail('Program masih dipakai. Nonaktifkan program untuk mempertahankan data terkait.',409);
+            }
             $conn->query("DELETE FROM lms_programs WHERE id=$id");
             echo json_encode(['status' => 'success', 'message' => 'Program berhasil dihapus']);
         } else {
@@ -1286,7 +1225,7 @@ switch ($action) {
     case 'save_batch':
         $input = json_decode(file_get_contents('php://input'), true) ?: $_POST;
         $id = (int)($input['id'] ?? 0);
-        $programId = (int)($input['program_id'] ?? 1);
+        $programId = ac_id($input['program_id'] ?? null,'Program');
         $batchCode = $input['batch_code'] ?? ('BATCH-' . date('Y') . '-' . rand(10, 99));
         $batchName = $input['batch_name'] ?? '';
         $startDate = !empty($input['start_date']) ? $input['start_date'] : date('Y-m-d');
@@ -1297,6 +1236,11 @@ switch ($action) {
             echo json_encode(['status' => 'error', 'message' => 'Nama batch wajib diisi']);
             break;
         }
+        if (!ac_one($conn,'SELECT id FROM lms_programs WHERE id=?',[$programId])) ac_fail('Program angkatan tidak ditemukan.');
+        if (ac_date($endDate)<ac_date($startDate)) ac_fail('Tanggal selesai harus setelah atau sama dengan tanggal mulai.');
+        if ($id && ac_one($conn,'SELECT id FROM lms_classes WHERE batch_id=? AND program_id<>? LIMIT 1',[$id,$programId])) {
+            ac_fail('Angkatan masih dipakai oleh kelas pada program asal.',409);
+        }
 
         if ($id > 0) {
             $stmt = $conn->prepare("UPDATE lms_batches SET program_id=?, batch_code=?, batch_name=?, start_date=?, end_date=?, status=? WHERE id=?");
@@ -1306,6 +1250,7 @@ switch ($action) {
             $stmt->bind_param("isssss", $programId, $batchCode, $batchName, $startDate, $endDate, $status);
         }
         $stmt->execute();
+        rs_sync_completed_batches($conn);
         echo json_encode(['status' => 'success', 'message' => 'Batch berhasil disimpan']);
         break;
 
@@ -1313,6 +1258,7 @@ switch ($action) {
         $input = json_decode(file_get_contents('php://input'), true) ?: $_POST;
         $id = (int)($input['id'] ?? $_GET['id'] ?? 0);
         if ($id > 0) {
+            if (ac_one($conn,'SELECT id FROM lms_classes WHERE batch_id=? LIMIT 1',[$id])) ac_fail('Angkatan masih dipakai oleh kelas.',409);
             $conn->query("DELETE FROM lms_batches WHERE id=$id");
             echo json_encode(['status' => 'success', 'message' => 'Batch berhasil dihapus']);
         } else {
@@ -1352,6 +1298,10 @@ switch ($action) {
         $input = json_decode(file_get_contents('php://input'), true) ?: $_POST;
         $id = (int)($input['id'] ?? $_GET['id'] ?? 0);
         if ($id > 0) {
+            if (ac_one($conn,'SELECT id FROM lms_classes WHERE course_id=? LIMIT 1',[$id]) ||
+                ac_one($conn,'SELECT id FROM lms_modules WHERE course_id=? LIMIT 1',[$id])) {
+                ac_fail('Kurikulum masih memiliki kelas atau bab. Arsipkan kurikulum bila sudah tidak digunakan.',409);
+            }
             $conn->query("DELETE FROM lms_courses WHERE id=$id");
             echo json_encode(['status' => 'success', 'message' => 'Course berhasil dihapus']);
         } else {
@@ -1360,40 +1310,17 @@ switch ($action) {
         break;
 
     case 'save_module':
-        $input = json_decode(file_get_contents('php://input'), true) ?: $_POST;
-        $id = (int)($input['id'] ?? 0);
-        $courseId = (int)($input['course_id'] ?? 1);
-        $code = $input['module_code'] ?? ('MOD-' . rand(10, 99));
-        $title = $input['title'] ?? '';
-        $desc = $input['description'] ?? '';
-        $sort = (int)($input['sort_order'] ?? 1);
-
-        if (empty($title)) {
-            echo json_encode(['status' => 'error', 'message' => 'Judul modul wajib diisi']);
-            break;
-        }
-
-        if ($id > 0) {
-            $stmt = $conn->prepare("UPDATE lms_modules SET course_id=?, module_code=?, title=?, description=?, sort_order=? WHERE id=?");
-            $stmt->bind_param("isssii", $courseId, $code, $title, $desc, $sort, $id);
-        } else {
-            $stmt = $conn->prepare("INSERT INTO lms_modules (course_id, module_code, title, description, sort_order) VALUES (?, ?, ?, ?, ?)");
-            $stmt->bind_param("isssi", $courseId, $code, $title, $desc, $sort);
-        }
-        $stmt->execute();
-        echo json_encode(['status' => 'success', 'message' => 'Modul berhasil disimpan']);
-        break;
-
     case 'delete_module':
         $input = json_decode(file_get_contents('php://input'), true) ?: $_POST;
-        $id = (int)($input['id'] ?? $_GET['id'] ?? 0);
-        if ($id > 0) {
-            $conn->query("DELETE FROM lms_modules WHERE id=$id");
-            echo json_encode(['status' => 'success', 'message' => 'Module berhasil dihapus']);
-        } else {
-            echo json_encode(['status' => 'error', 'message' => 'ID module tidak valid']);
+        $input['action'] = $action;
+        if ($action === 'delete_module') {
+            $input['id'] = ac_id($input['id'] ?? $_GET['id'] ?? null, 'Bab');
+            $module = ac_one($conn, 'SELECT course_id FROM lms_modules WHERE id=?', [$input['id']]);
+            if (!$module) ac_fail('Bab tidak ditemukan.', 404);
+            $input['course_id'] = $module['course_id'];
         }
-        break;
+        $module = lc_save_module($conn,$adminActor,ac_id($input['course_id'] ?? null, 'Kurikulum'),$input);
+        ed_respond(200,['status'=>'success','message'=>$action === 'delete_module' ? 'Bab dihapus.' : 'Bab tersimpan.', 'data'=>$module]);
 
     case 'save_lesson':
         $input = json_decode(file_get_contents('php://input'), true) ?: $_POST;
@@ -1432,104 +1359,160 @@ switch ($action) {
         break;
 
     case 'sensei_list':
-        $res = $conn->query("SELECT * FROM lms_sensei ORDER BY id ASC");
-        $sensei = [];
-        if ($res) {
-            while ($row = $res->fetch_assoc()) {
-                $sensei[] = $row;
-            }
-        }
+        rs_sync_completed_batches($conn);
+        $sensei = ac_rows($conn, "SELECT e.id,e.id AS employee_id,s.id AS profile_id,u.id AS user_id,
+            e.employee_code AS nip,e.full_name AS name_romaji,COALESCE(s.name_kanji,'') AS name_kanji,
+            COALESCE(s.teacher_type,'local') AS teacher_type,COALESCE(s.jlpt_cert,'') AS jlpt_cert,
+            COALESCE(s.specialization,'') AS specialization,e.position AS position,
+            COALESCE((SELECT GROUP_CONCAT(DISTINCT c.name ORDER BY c.name SEPARATOR ', ')
+              FROM lms_teaching_assignments ta JOIN lms_classes c ON c.id=ta.class_id
+              LEFT JOIN lms_batches b ON b.id=c.batch_id
+              WHERE ta.sensei_user_id=u.id AND ta.is_active=1 AND ta.starts_on<=CURDATE()
+                AND (ta.ends_on IS NULL OR ta.ends_on>=CURDATE()) AND c.status='active'
+                AND (c.batch_id IS NULL OR (b.status='active' AND (b.end_date IS NULL OR b.end_date>=CURDATE())))), '') AS assigned_classes,
+            u.email,e.phone,e.photo_url AS photo,COALESCE(s.total_teaching_hours,0) AS total_teaching_hours,
+            COALESCE(s.rating,0) AS rating,IF(u.is_active=1,'active','inactive') AS employee_status,
+            IF(c.password_hash IS NULL,0,1) AS has_lms_password,COALESCE(c.is_active,0) AS lms_access_active
+            FROM employees e JOIN users u ON u.id=e.user_id JOIN roles r ON r.id=u.role_id
+            LEFT JOIN lms_sensei s ON s.user_id=u.id LEFT JOIN lms_sensei_credentials c ON c.user_id=u.id
+            WHERE r.name IN ('sensei','sensei_intensif') ORDER BY e.full_name ASC");
         echo json_encode(['status' => 'success', 'data' => $sensei]);
         break;
 
     case 'save_sensei':
         $input = json_decode(file_get_contents('php://input'), true) ?: $_POST;
-        $id = (int)($input['id'] ?? 0);
-        $nip = $input['nip'] ?? ('SN-' . date('Y') . '-' . rand(100, 999));
-        $name_romaji = $input['name_romaji'] ?? '';
+        $id = (int)($input['profile_id'] ?? 0);
+        $userId = (int)($input['user_id'] ?? 0);
         $name_kanji = $input['name_kanji'] ?? '';
         $teacher_type = $input['teacher_type'] ?? 'local';
         $jlpt_cert = $input['jlpt_cert'] ?? 'N2';
         $specialization = $input['specialization'] ?? '';
         $assigned_classes = $input['assigned_classes'] ?? '';
-        $email = $input['email'] ?? '';
-        $phone = $input['phone'] ?? '';
         $photo = $input['photo'] ?? null;
         $status = $input['status'] ?? 'active';
-
-        if (empty($name_romaji) || empty($email)) {
-            echo json_encode(['status' => 'error', 'message' => 'Nama Romaji dan Email wajib diisi']);
-            break;
+        $email = trim((string)($input['email'] ?? ''));
+        if ($userId < 1 && $email !== '') {
+            $match = ac_one($conn, "SELECT u.id FROM users u JOIN roles r ON r.id=u.role_id JOIN employees e ON e.user_id=u.id WHERE LOWER(TRIM(u.email))=LOWER(?) AND r.name IN ('sensei','sensei_intensif') LIMIT 1", [$email]);
+            $userId = (int)($match['id'] ?? 0);
         }
-
+        $employee = ac_one($conn, "SELECT e.id,e.employee_code,e.full_name,e.phone,e.photo_url,u.id AS user_id,u.email,u.is_active,r.name AS role_name
+            FROM employees e JOIN users u ON u.id=e.user_id JOIN roles r ON r.id=u.role_id
+            WHERE u.id=? AND r.name IN ('sensei','sensei_intensif') LIMIT 1", [$userId]);
+        if (!$employee) ac_fail('Data sensei harus berasal dari Manajemen Karyawan dengan role Sensei.', 409);
         if ($id > 0) {
-            $stmt = $conn->prepare("UPDATE lms_sensei SET nip=?, name_romaji=?, name_kanji=?, teacher_type=?, jlpt_cert=?, specialization=?, assigned_classes=?, email=?, phone=?, photo=?, status=? WHERE id=?");
-            $stmt->bind_param("sssssssssssi", $nip, $name_romaji, $name_kanji, $teacher_type, $jlpt_cert, $specialization, $assigned_classes, $email, $phone, $photo, $status, $id);
+            $existing = ac_one($conn,'SELECT id FROM lms_sensei WHERE id=? AND user_id=? LIMIT 1',[$id,$userId]);
+            if (!$existing) ac_fail('Data profil LMS tidak sesuai dengan karyawan sensei.',403);
+            ac_query($conn,'UPDATE lms_sensei SET name_kanji=?,teacher_type=?,jlpt_cert=?,specialization=?,assigned_classes=?,status=? WHERE id=?',[$name_kanji,$teacher_type,$jlpt_cert,$specialization,$assigned_classes,$status,$id]);
         } else {
-            $stmt = $conn->prepare("INSERT INTO lms_sensei (nip, name_romaji, name_kanji, teacher_type, jlpt_cert, specialization, assigned_classes, email, phone, photo, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON DUPLICATE KEY UPDATE name_romaji=VALUES(name_romaji), name_kanji=VALUES(name_kanji), teacher_type=VALUES(teacher_type), jlpt_cert=VALUES(jlpt_cert), specialization=VALUES(specialization), assigned_classes=VALUES(assigned_classes), email=VALUES(email), phone=VALUES(phone), photo=VALUES(photo), status=VALUES(status)");
-            $stmt->bind_param("sssssssssss", $nip, $name_romaji, $name_kanji, $teacher_type, $jlpt_cert, $specialization, $assigned_classes, $email, $phone, $photo, $status);
-        }
-        $stmt->execute();
-        $senseiRecordId = $id > 0 ? $id : $conn->insert_id;
-
-        // Auto-sinkronisasi akun login Sensei di tabel users & employees
-        try {
-            $roleRes = $conn->query("SELECT id FROM roles WHERE name = 'sensei' LIMIT 1");
-            $senseiRoleId = (int)($roleRes ? ($roleRes->fetch_assoc()['id'] ?? 15) : 15);
-            $defaultPass = password_hash('creativa2026', PASSWORD_BCRYPT);
-
-            $uCheck = $conn->query("SELECT id FROM users WHERE email = '" . $conn->real_escape_string($email) . "' LIMIT 1");
-            if ($uCheck && $uCheck->num_rows > 0) {
-                $uId = (int)$uCheck->fetch_assoc()['id'];
-                $conn->query("UPDATE users SET role_id = $senseiRoleId, is_active = 1 WHERE id = $uId");
+            $existing = ac_one($conn,'SELECT id FROM lms_sensei WHERE user_id=? LIMIT 1',[$userId]);
+            if ($existing) {
+                ac_query($conn,'UPDATE lms_sensei SET name_kanji=?,teacher_type=?,jlpt_cert=?,specialization=?,assigned_classes=?,status=? WHERE id=?',[$name_kanji,$teacher_type,$jlpt_cert,$specialization,$assigned_classes,$status,(int)$existing['id']]);
             } else {
-                $uStmt = $conn->prepare("INSERT INTO users (email, password_hash, role_id, is_active, created_at) VALUES (?, ?, ?, 1, NOW())");
-                $uStmt->bind_param("ssi", $email, $defaultPass, $senseiRoleId);
-                $uStmt->execute();
-                $uId = $conn->insert_id;
+                ac_query($conn,'INSERT INTO lms_sensei(user_id,nip,name_romaji,name_kanji,teacher_type,jlpt_cert,specialization,assigned_classes,email,phone,photo,status) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)',[(int)$employee['user_id'],$employee['employee_code'],$employee['full_name'],$name_kanji,$teacher_type,$jlpt_cert,$specialization,$assigned_classes,$employee['email'],$employee['phone'],$employee['photo_url'],$status]);
             }
-
-            if ($uId > 0 && $senseiRecordId > 0) {
-                $conn->query("UPDATE lms_sensei SET user_id = $uId WHERE id = $senseiRecordId");
-            }
-
-            // Sync ke employees
-            $eCheck = $conn->query("SELECT id FROM employees WHERE user_id = $uId OR employee_code = '" . $conn->real_escape_string($nip) . "' LIMIT 1");
-            if ($eCheck && $eCheck->num_rows > 0) {
-                $eId = (int)$eCheck->fetch_assoc()['id'];
-                $eStmt = $conn->prepare("UPDATE employees SET user_id=?, full_name=?, position='Sensei Pengajar Bahasa Jepang', phone=?, photo_url=? WHERE id=?");
-                $eStmt->bind_param("isssi", $uId, $name_romaji, $phone, $photo, $eId);
-                $eStmt->execute();
-            } else {
-                $eStmt = $conn->prepare("INSERT INTO employees (user_id, employee_code, full_name, gender, position, phone, photo_url, work_type, join_date, created_at) VALUES (?, ?, ?, 'Laki-laki', 'Sensei Pengajar Bahasa Jepang', ?, ?, 'WFO', '2026-01-01', NOW())");
-                $eStmt->bind_param("isssss", $uId, $nip, $name_romaji, $phone, $photo);
-                $eStmt->execute();
-            }
-        } catch (Throwable $eSync) {
-            // Lanjutkan jika ada kendala non-kritis sync employee
         }
+        echo json_encode(['status' => 'success', 'message' => 'Pengaturan LMS sensei berhasil disimpan']);
+        break;
 
-        echo json_encode(['status' => 'success', 'message' => 'Data Sensei berhasil disimpan']);
+    case 'set_sensei_password':
+        $input = json_decode(file_get_contents('php://input'), true) ?: [];
+        $userId = (int)($input['user_id'] ?? 0);
+        $password = $input['password'] ?? '';
+        if ($userId < 1 || !is_string($password)) ac_fail('Data sensei tidak valid.');
+        if (strlen($password) < 12 || strlen($password) > 72 || !preg_match('/[A-Za-z]/', $password) || !preg_match('/[0-9]/', $password)) {
+            ac_fail('Sandi LMS harus 12–72 karakter dan memuat huruf serta angka.');
+        }
+        $sensei = ac_one($conn, "SELECT u.id AS user_id,u.is_active,r.name AS role_name FROM users u JOIN roles r ON r.id=u.role_id JOIN employees e ON e.user_id=u.id WHERE u.id=? AND r.name IN ('sensei','sensei_intensif') LIMIT 1", [$userId]);
+        if (!$sensei) ac_fail('Akun tidak terhubung ke karyawan dengan role sensei.', 409);
+        if (!in_array(strtolower((string)$sensei['role_name']), ['sensei','sensei_intensif'], true)) ac_fail('Role akun bukan sensei.', 409);
+        if ((int)$sensei['is_active'] !== 1) ac_fail('Akun sensei sedang nonaktif. Aktifkan akun melalui pengelolaan akun LMS terlebih dahulu.', 409);
+        ac_query($conn, 'INSERT INTO lms_sensei_credentials(user_id,password_hash,must_change_password,is_active) VALUES(?,?,0,1) ON DUPLICATE KEY UPDATE password_hash=VALUES(password_hash),must_change_password=0,is_active=1,updated_at=NOW()', [(int)$sensei['user_id'],password_hash($password,PASSWORD_DEFAULT)]);
+        echo json_encode(['status'=>'success','message'=>'Sandi LMS Sensei berhasil disimpan.']);
+        break;
+
+    case 'set_sensei_access':
+        $input = json_decode(file_get_contents('php://input'), true) ?: [];
+        $userId = (int)($input['user_id'] ?? 0);
+        $active = $input['is_active'] ?? null;
+        if ($userId < 1 || !in_array($active, [0,1,'0','1'], true)) ac_fail('Status akses sensei tidak valid.');
+        $active = (int)$active;
+        $sensei = ac_one($conn, "SELECT u.id,u.is_active FROM users u JOIN roles r ON r.id=u.role_id JOIN employees e ON e.user_id=u.id WHERE u.id=? AND r.name IN ('sensei','sensei_intensif') LIMIT 1", [$userId]);
+        if (!$sensei) ac_fail('Akun tidak terhubung ke karyawan dengan role sensei.', 409);
+        if ((int)$sensei['is_active'] !== 1) ac_fail('Akun karyawan sedang nonaktif.');
+        if ($active && !ac_one($conn,'SELECT user_id FROM lms_sensei_credentials WHERE user_id=? AND password_hash IS NOT NULL',[$userId])) {
+            ac_fail('Atur sandi LMS terlebih dahulu sebelum mengaktifkan akses.');
+        }
+        ac_query($conn,'INSERT INTO lms_sensei_credentials(user_id,password_hash,must_change_password,is_active) VALUES(?,NULL,0,?) ON DUPLICATE KEY UPDATE is_active=VALUES(is_active),updated_at=NOW()',[$userId,$active]);
+        echo json_encode(['status'=>'success','message'=>$active?'Akses LMS sensei diaktifkan.':'Akses LMS sensei dinonaktifkan.']);
+        break;
+
+    case 'set_student_password':
+        $input = json_decode(file_get_contents('php://input'), true) ?: [];
+        $studentId = (int)($input['student_id'] ?? 0);
+        $password = $input['password'] ?? '';
+        if ($studentId < 1 || !is_string($password)) ac_fail('Data siswa tidak valid.');
+        if (strlen($password) < 12 || strlen($password) > 72 || !preg_match('/[A-Za-z]/', $password) || !preg_match('/[0-9]/', $password)) {
+            ac_fail('Sandi LMS harus 12–72 karakter dan memuat huruf serta angka.');
+        }
+        $credentialResult = ac_atomic($conn, function () use ($conn, $studentId, $password) {
+            $profile = ac_one($conn, 'SELECT id,user_id,email,nama_lengkap FROM peserta_intensif WHERE id=? FOR UPDATE', [$studentId]);
+            if (!$profile) ac_fail('Data siswa tidak ditemukan.', 404);
+            $user = null;
+            if (!empty($profile['user_id'])) {
+                $user = ac_one($conn, 'SELECT u.id,u.is_active,r.name AS role_name FROM users u JOIN roles r ON r.id=u.role_id WHERE u.id=? FOR UPDATE', [(int)$profile['user_id']]);
+            } elseif (filter_var((string)$profile['email'], FILTER_VALIDATE_EMAIL)) {
+                $matches = ac_rows($conn, 'SELECT u.id,u.is_active,r.name AS role_name FROM users u JOIN roles r ON r.id=u.role_id WHERE LOWER(TRIM(u.email))=LOWER(TRIM(?)) FOR UPDATE', [(string)$profile['email']]);
+                if (count($matches) > 1) ac_fail('Email siswa terhubung ke lebih dari satu akun. Periksa relasi akun terlebih dahulu.', 409);
+                $user = $matches[0] ?? null;
+            }
+            if ($user && !in_array(strtolower((string)$user['role_name']), ['peserta_intensif','siswa'], true)) {
+                ac_fail('Email siswa sudah digunakan oleh akun dengan role lain.', 409);
+            }
+            if (!$user) {
+                $email = trim((string)$profile['email']);
+                if (!filter_var($email, FILTER_VALIDATE_EMAIL)) ac_fail('Isi email siswa yang valid sebelum membuat akses LMS.');
+                $role = ac_one($conn, "SELECT id FROM roles WHERE name='peserta_intensif' LIMIT 1");
+                if (!$role) $role = ac_one($conn, "SELECT id FROM roles WHERE name='siswa' LIMIT 1");
+                if (!$role) ac_fail('Role siswa belum tersedia. Hubungi administrator.', 503);
+                $placeholderHash = password_hash(bin2hex(random_bytes(32)), PASSWORD_DEFAULT);
+                ac_query($conn, 'INSERT INTO users(email,password_hash,role_id,is_active,created_at,updated_at) VALUES(?,?,?,?,NOW(),NOW())', [$email,$placeholderHash,(int)$role['id'],1]);
+                $user = ['id'=>(int)$conn->insert_id,'is_active'=>1,'role_name'=>'peserta_intensif'];
+            }
+            if ((int)$user['is_active'] !== 1) ac_fail('Akun siswa sedang nonaktif. Aktifkan akun siswa terlebih dahulu.', 409);
+            ac_query($conn, 'UPDATE peserta_intensif SET user_id=? WHERE id=? AND (user_id IS NULL OR user_id=?)', [(int)$user['id'],$studentId,(int)$user['id']]);
+            ac_query($conn, 'INSERT INTO lms_student_credentials(user_id,password_hash,must_change_password,is_active) VALUES(?,?,1,1) ON DUPLICATE KEY UPDATE password_hash=VALUES(password_hash),must_change_password=1,is_active=1,updated_at=NOW()', [(int)$user['id'],password_hash($password,PASSWORD_DEFAULT)]);
+            return ['user_id'=>(int)$user['id']];
+        });
+        echo json_encode(['status'=>'success','message'=>'Sandi LMS siswa berhasil diatur. Siswa diminta menggantinya setelah login pertama.']);
         break;
 
     case 'students':
-        $syncInfo = lms_sync_students_from_web($conn, false);
+        $syncInfo = null;
         $filter = $_GET['filter'] ?? 'all';
         $sql = "
             SELECT 
-                p.id, p.nis, p.nama_lengkap, p.no_ktp, p.email, p.no_wa, p.level, p.batch, p.program, p.status as raw_status, p.created_at, p.metode_pembayaran, p.total_biaya,
+                p.id, p.nis, p.nama_lengkap, p.no_ktp, p.email, p.no_wa, p.level, p.batch, p.program, p.alamat, p.foto_profil, p.status as raw_status, p.created_at, p.metode_pembayaran, p.total_biaya,
+                u.id AS user_id,u.is_active AS account_active,ur.name AS account_role,lc.password_hash AS lms_password_hash,lc.is_active AS lms_access_active,
                 c.id as class_id,
                 c.name as class_name,
                 COALESCE(
-                    (SELECT inv.status FROM billing_invoices inv WHERE (inv.meta_json LIKE CONCAT('%\"web_id\":', p.web_id, '%') OR inv.id = p.nis OR inv.customer = p.nama_lengkap) ORDER BY inv.id DESC LIMIT 1),
+                    (SELECT inv.status FROM billing_invoices inv WHERE (BINARY inv.meta_json LIKE BINARY CONCAT('%\"web_id\":', p.web_id, '%') OR inv.id = p.nis OR BINARY inv.customer = BINARY p.nama_lengkap) ORDER BY inv.id DESC LIMIT 1),
                     'No Invoice'
                 ) as invoice_status,
                 COALESCE(
-                    (SELECT SUM(bp.jumlah) FROM billing_pembayaran bp JOIN billing_invoices inv2 ON bp.noInv = inv2.id WHERE (inv2.meta_json LIKE CONCAT('%\"web_id\":', p.web_id, '%') OR inv2.id = p.nis OR inv2.customer = p.nama_lengkap) AND LOWER(TRIM(bp.statusVerif)) IN ('terverifikasi', 'verified')),
+                    (SELECT SUM(bp.jumlah) FROM billing_pembayaran bp JOIN billing_invoices inv2 ON bp.noInv = inv2.id WHERE (BINARY inv2.meta_json LIKE BINARY CONCAT('%\"web_id\":', p.web_id, '%') OR inv2.id = p.nis OR BINARY inv2.customer = BINARY p.nama_lengkap) AND LOWER(TRIM(bp.statusVerif)) IN ('terverifikasi', 'verified')),
                     0
                 ) as total_paid
             FROM peserta_intensif p
-            LEFT JOIN lms_class_enrollments ce ON ce.student_id = p.id
+            LEFT JOIN users u ON u.id=p.user_id OR (p.user_id IS NULL AND LOWER(TRIM(u.email))=LOWER(TRIM(p.email)))
+            LEFT JOIN roles ur ON ur.id=u.role_id AND ur.name IN ('peserta_intensif','siswa')
+            LEFT JOIN lms_student_credentials lc ON lc.user_id=u.id
+            LEFT JOIN lms_class_enrollments ce ON ce.id = (
+                SELECT ce2.id FROM lms_class_enrollments ce2
+                WHERE ce2.student_id=p.id AND ce2.status='active' AND ce2.joined_on<=CURDATE()
+                  AND (ce2.left_on IS NULL OR ce2.left_on>=CURDATE())
+                ORDER BY ce2.joined_on DESC,ce2.id DESC LIMIT 1
+            )
             LEFT JOIN lms_classes c ON c.id = ce.class_id
             WHERE LOWER(COALESCE(p.program, '')) NOT LIKE '%sotsugyo%'
               AND LOWER(COALESCE(p.program, '')) NOT LIKE '%shotsugyo%'
@@ -1578,6 +1561,12 @@ switch ($action) {
                     $statusFormatted = 'Menunggu Pembayaran';
                     $isOfficialStudent = false; // Belum membayar DP/Lunas, belum menjadi siswa resmi
                 }
+                if (in_array($rawStat, ['aktif','active','nonaktif','inactive','nonaktif (sinkron)','lulus program'], true)) {
+                    $isOfficialStudent = true;
+                    if (in_array($rawStat,['nonaktif','inactive','nonaktif (sinkron)'],true)) $statusFormatted = 'Nonaktif';
+                    elseif ($rawStat==='lulus program') $statusFormatted = 'Lulus Program';
+                    elseif (!$hasPaid) $statusFormatted = 'Aktif';
+                }
 
                 // Jika filter meminta hanya siswa resmi
                 if ($filter === 'official' && !$isOfficialStudent) {
@@ -1589,12 +1578,16 @@ switch ($action) {
 
                 $className = !empty($row['class_name']) ? trim($row['class_name']) : null;
                 $classId = !empty($row['class_id']) ? (int)$row['class_id'] : null;
+                $photo = trim((string)($row['foto_profil'] ?? ''));
+                if ($photo !== '' && !preg_match('~^(?:https?:)?//|^data:image/~i', $photo)) {
+                    $photo = 'https://creativabridging.com/' . ltrim($photo, '/');
+                }
 
                 $students[] = [
                     'id' => (int)$row['id'],
                     'studentId' => $row['nis'] ?: ('TGCJ' . date('ym') . str_pad($row['id'], 3, '0', STR_PAD_LEFT)),
                     'name' => $row['nama_lengkap'],
-                    'nik' => $row['no_ktp'] ?: ('3275012004' . str_pad($row['id'], 6, '0', STR_PAD_LEFT)),
+                    'nik' => $row['no_ktp'] ?: '',
                     'program' => $row['program'] ?: 'Program Intensif',
                     'classId' => $classId,
                     'classRoom' => $className ?: 'Belum Ditentukan',
@@ -1604,12 +1597,16 @@ switch ($action) {
                     'paymentStatus' => $paymentStatus,
                     'isOfficialStudent' => $isOfficialStudent,
                     'totalPaid' => $paid,
-                    'joinDate' => $row['created_at'] ? date('d M Y', strtotime($row['created_at'])) : date('d M Y'),
+                    'joinDate' => $row['created_at'] ? date('d M Y', strtotime($row['created_at'])) : '',
                     'email' => $row['email'],
+                    'avatar' => $photo ?: null,
+                    'userId' => !empty($row['account_role']) ? (int)$row['user_id'] : null,
+                    'hasLmsAccount' => !empty($row['account_role']),
+                    'hasLmsPassword' => !empty($row['lms_password_hash']),
                     'phone' => $row['no_wa'],
-                    'gender' => 'Laki-laki',
-                    'attendanceRate' => '98%',
-                    'gpa' => '3.8'
+                    'address' => $row['alamat'] ?? '',
+                    'attendanceRate' => null,
+                    'gpa' => null
                 ];
             }
         }
@@ -1639,7 +1636,7 @@ switch ($action) {
         }
 
         if ($_SERVER['REQUEST_METHOD'] === 'POST') {
-            if (!in_array($actor['role'] ?? '', ['admin', 'super_admin', 'admin_lms', 'lms_admin', 'lpk'], true)) {
+            if (!in_array($actor['role'] ?? '', ['admin', 'super_admin', 'owner', 'director', 'direktur', 'admin_lms', 'lms_admin', 'lpk'], true)) {
                 http_response_code(403);
                 echo json_encode(['status' => 'error', 'message' => 'Hanya Administrator yang dapat mengubah konfigurasi AI & LMS.']);
                 break;
@@ -1751,7 +1748,7 @@ switch ($action) {
         break;
 
     case 'analytics':
-        lms_sync_students_from_web($conn, false);
+
         // Overview statistics (100% Real-Time Database khusus Intensif & Dana Talang)
         $programCount = (int)($conn->query("SELECT COUNT(*) as c FROM lms_programs")->fetch_assoc()['c'] ?? 0);
         $activeProgramCount = (int)($conn->query("SELECT COUNT(*) as c FROM lms_programs WHERE status IS NULL OR LOWER(status) = 'active'")->fetch_assoc()['c'] ?? 0);

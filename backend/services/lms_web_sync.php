@@ -4,8 +4,7 @@
  * Aturan LMS Creativa:
  * 1. Hanya program Intensif & Dana Talang yang ditarik dan tampil di LMS.
  * 2. Matching Job, Sotsugyousei, dan Alumni dikecualikan.
- * 3. Siswa yang dihapus (atau dipindah keluar dari Intensif/Dana Talang) di creativabridging.com
- *    otomatis ikut terhapus dari tabel peserta_intensif LMS saat sinkronisasi.
+ * 3. Profil web yang tidak lagi memenuhi cakupan sinkronisasi menjadi nonaktif.
  */
 
 if (!function_exists('lms_fetch_remote_participants')) {
@@ -178,6 +177,7 @@ if (!function_exists('lms_classify_web_participant')) {
         $batch = !empty($p['batch']) ? trim((string)$p['batch']) : 'Batch 2';
         $nis = !empty($p['nis']) ? trim((string)$p['nis']) : ('TGCJ' . date('ym') . str_pad((string)$rawId, 3, '0', STR_PAD_LEFT));
         $status = $hasPaidRemote ? 'Aktif' : 'Menunggu Pembayaran';
+        $photo = trim((string)($p['foto_profil'] ?? $p['fotoProfil'] ?? $p['profile_photo'] ?? $p['photo_url'] ?? $p['profile_picture'] ?? $p['avatar'] ?? $p['foto'] ?? $p['photo'] ?? $details['foto_profil'] ?? $details['fotoProfil'] ?? $details['profile_photo'] ?? $details['photo_url'] ?? $details['profile_picture'] ?? $details['avatar'] ?? $details['foto'] ?? $details['photo'] ?? ''));
 
         return [
             'web_id' => $rawId,
@@ -196,6 +196,7 @@ if (!function_exists('lms_classify_web_participant')) {
             'batch' => $batch,
             'level' => $level,
             'nis' => $nis,
+            'photo' => $photo,
             'raw' => $p,
             'details' => $details,
         ];
@@ -227,6 +228,7 @@ if (!function_exists('lms_ensure_peserta_columns')) {
             'source' => "VARCHAR(50) DEFAULT 'creativabridging.com'",
             'status' => "VARCHAR(50) DEFAULT 'Aktif'",
             'no_ktp' => 'VARCHAR(50) DEFAULT NULL',
+            'foto_profil' => 'VARCHAR(500) DEFAULT NULL',
         ];
         foreach ($columnsToEnsure as $colName => $colDef) {
             if (!isset($existingCols[$colName])) {
@@ -236,45 +238,20 @@ if (!function_exists('lms_ensure_peserta_columns')) {
     }
 }
 
-if (!function_exists('lms_purge_stale_peserta')) {
+if (!function_exists('lms_archive_stale_peserta')) {
     /**
-     * Menghapus siswa di peserta_intensif yang sudah dihapus di creativabridging.com
-     * atau tidak termasuk program Intensif / Dana Talang, termasuk relasi child FK-nya.
+     * Nonaktifkan profil sumber web yang tidak lagi masuk daftar sinkronisasi.
      */
-    function lms_purge_stale_peserta(mysqli $conn, array $eligibleWebIds): int {
+    function lms_archive_stale_peserta(mysqli $conn, array $eligibleWebIds): int {
         if (count($eligibleWebIds) > 0) {
             $idList = implode(',', array_map('intval', $eligibleWebIds));
-            $cond = "((source = 'creativabridging.com' OR web_id IS NOT NULL) AND (web_id IS NULL OR web_id NOT IN ($idList))) OR (LOWER(COALESCE(program,'')) NOT LIKE '%intensif%' AND LOWER(COALESCE(program,'')) NOT LIKE '%talang%' AND LOWER(COALESCE(metode_pembayaran,'')) NOT LIKE '%talang%')";
+            $cond = "(source = 'creativabridging.com' OR web_id IS NOT NULL) AND (web_id IS NULL OR web_id NOT IN ($idList))";
         } else {
             $cond = "source = 'creativabridging.com' OR web_id IS NOT NULL";
         }
 
-        $staleIds = [];
-        if ($res = @mysqli_query($conn, "SELECT id FROM peserta_intensif WHERE $cond")) {
-            while ($row = mysqli_fetch_assoc($res)) {
-                $staleIds[] = (int)$row['id'];
-            }
-        }
-        if (count($staleIds) === 0) {
-            return 0;
-        }
-
-        $staleList = implode(',', $staleIds);
-        $childDeletes = [
-            "DELETE FROM lms_class_enrollments WHERE student_id IN ($staleList)",
-            "DELETE FROM matching_student_links WHERE student_id IN ($staleList)",
-            "DELETE FROM student_invoice_links WHERE student_id IN ($staleList)",
-            "DELETE FROM student_payment_submissions WHERE student_id IN ($staleList)",
-        ];
-        foreach ($childDeletes as $cSql) {
-            try {
-                @mysqli_query($conn, $cSql);
-            } catch (Throwable $e) {
-                // Abaikan bila tabel opsional tidak ada
-            }
-        }
-
-        @mysqli_query($conn, "DELETE FROM peserta_intensif WHERE id IN ($staleList)");
+        $conn->query("UPDATE peserta_intensif SET status='Nonaktif (Sinkron)' WHERE ($cond)
+            AND LOWER(TRIM(COALESCE(status,''))) NOT IN ('nonaktif','inactive','nonaktif (sinkron)','lulus program','alumni')");
         return max(0, (int)$conn->affected_rows);
     }
 }
@@ -282,8 +259,7 @@ if (!function_exists('lms_purge_stale_peserta')) {
 if (!function_exists('lms_sync_students_from_web')) {
     /**
      * Menarik siswa Program Intensif & Dana Talang dari creativabridging.com,
-     * melakukan upsert ke peserta_intensif, serta menghapus otomatis siswa
-     * yang sudah dihapus atau bukan program Intensif/Dana Talang.
+     * melakukan upsert ke peserta_intensif dan menonaktifkan profil web di luar cakupan.
      */
     function lms_sync_students_from_web(mysqli $conn, bool $force = false): array {
         $now = time();
@@ -318,7 +294,7 @@ if (!function_exists('lms_sync_students_from_web')) {
         $eligibleWebIds = [];
         $inserted = 0;
         $updated = 0;
-        $deleted = 0;
+        $archived = 0;
 
         foreach ($remote['rows'] as $p) {
             if (!is_array($p)) {
@@ -361,14 +337,17 @@ if (!function_exists('lms_sync_students_from_web')) {
                 $finalStatus = (strcasecmp((string)($existing['status'] ?? ''), 'Aktif') === 0 || $norm['has_paid_remote'])
                     ? 'Aktif'
                     : $norm['status'];
+                if (in_array(strtolower(trim($existing['status'] ?? '')), ['nonaktif','inactive','lulus program','alumni'], true)) {
+                    $finalStatus = $existing['status'];
+                }
                 $finalMetode = $norm['metode_pembayaran'];
                 if ($finalMetode === 'Full Payment' && !empty($existing['metode_pembayaran']) && stripos((string)$existing['metode_pembayaran'], 'lunas') !== false) {
                     $finalMetode = (string)$existing['metode_pembayaran'];
                 }
 
-                $upd = $conn->prepare("UPDATE peserta_intensif SET nama_lengkap=?, no_wa=?, email=?, no_ktp=?, program=?, metode_pembayaran=?, total_biaya=?, status=?, kota=?, alamat=?, nis=?, batch=?, level=?, web_id=?, source='creativabridging.com' WHERE id=?");
+                $upd = $conn->prepare("UPDATE peserta_intensif SET nama_lengkap=?, no_wa=?, email=?, no_ktp=?, program=?, metode_pembayaran=?, total_biaya=?, status=?, kota=?, alamat=?, nis=?, batch=?, level=?, web_id=?, foto_profil=IF(?<>'',?,foto_profil), source='creativabridging.com' WHERE id=?");
                 $upd->bind_param(
-                    "ssssssdssssssii",
+                    "ssssssdssssssissi",
                     $norm['name'],
                     $norm['phone'],
                     $norm['email'],
@@ -383,15 +362,17 @@ if (!function_exists('lms_sync_students_from_web')) {
                     $norm['batch'],
                     $norm['level'],
                     $rawId,
+                    $norm['photo'],
+                    $norm['photo'],
                     $existingId
                 );
                 $upd->execute();
                 $upd->close();
                 $updated++;
             } else {
-                $ins = $conn->prepare("INSERT INTO peserta_intensif (nama_lengkap, no_wa, email, no_ktp, program, metode_pembayaran, total_biaya, status, kota, provinsi, negara, alamat, nis, batch, level, web_id, source) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'Jawa Barat', 'Indonesia', ?, ?, ?, ?, ?, 'creativabridging.com')");
+                $ins = $conn->prepare("INSERT INTO peserta_intensif (nama_lengkap, no_wa, email, no_ktp, program, metode_pembayaran, total_biaya, status, kota, provinsi, negara, alamat, nis, batch, level, web_id, foto_profil, source) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'Jawa Barat', 'Indonesia', ?, ?, ?, ?, ?, ?, 'creativabridging.com')");
                 $ins->bind_param(
-                    "ssssssdssssssi",
+                    "ssssssdssssssis",
                     $norm['name'],
                     $norm['phone'],
                     $norm['email'],
@@ -405,7 +386,8 @@ if (!function_exists('lms_sync_students_from_web')) {
                     $norm['nis'],
                     $norm['batch'],
                     $norm['level'],
-                    $rawId
+                    $rawId,
+                    $norm['photo']
                 );
                 $ins->execute();
                 $ins->close();
@@ -413,11 +395,9 @@ if (!function_exists('lms_sync_students_from_web')) {
             }
         }
 
-        // Mirror delete: hanya jika upstream merespons dengan daftar valid,
-        // hapus peserta dari web sync yang sudah dihapus di creativabridging.com
-        // atau tidak lagi berprogram Intensif / Dana Talang.
+        // Profil web di luar cakupan menjadi nonaktif setelah respons daftar valid.
         if (count($remote['rows']) > 0) {
-            $deleted = lms_purge_stale_peserta($conn, $eligibleWebIds);
+            $archived = lms_archive_stale_peserta($conn, $eligibleWebIds);
         }
 
         // Catat timestamp sinkronisasi terakhir
@@ -435,7 +415,8 @@ if (!function_exists('lms_sync_students_from_web')) {
             'eligible_count' => count($eligibleWebIds),
             'inserted' => $inserted,
             'updated' => $updated,
-            'deleted' => $deleted,
+            'archived' => $archived,
+            'deleted' => 0,
             'last_sync' => $now,
         ];
     }

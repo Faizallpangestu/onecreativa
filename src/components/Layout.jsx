@@ -1,9 +1,9 @@
 import { logoutUser } from "../utils/logoutUser";
-import { useState, useRef, useEffect } from "react";
+import { useState, useRef, useEffect, useCallback, useSyncExternalStore } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import BottomNav from "./BottomNav";
 import Sidebar from "./Sidebar";
-import { Bell, ChevronDown, Menu, Search, HelpCircle, FileText, CreditCard, Clock, AlertTriangle, CheckCircle2, Megaphone } from "lucide-react";
+import { Bell, ChevronDown, Menu, Search, HelpCircle, FileText, CreditCard, Clock, AlertTriangle, CheckCircle2, Megaphone, MessageSquare, Check } from "lucide-react";
 
 function formatRp(val) {
   const num = Number(val) || 0;
@@ -12,20 +12,67 @@ function formatRp(val) {
 import logo from "../assets/logo.webp";
 import "../styles/finance-theme.css";
 import { normalizeRole } from "../utils/roleAccess";
+import { lmsFetch } from "../utils/lmsApi";
+
+const lmsPath = /^\/(?:lms(?:\/|$)|sensei(?:\/|$)|dashboard-(?:creativa|sensei|siswa-intensif)$|lpk-(?:intensif|materi|tugas|quiz|nilai|absensi-sensei|absensi-siswa)$|access-rights-(?:sensei|siswa)$)/;
+const desktopSidebarQuery = "(min-width: 1024px)";
+
+function subscribeToDesktopSidebar(onChange) {
+  const viewport = window.matchMedia(desktopSidebarQuery);
+  viewport.addEventListener("change", onChange);
+  return () => viewport.removeEventListener("change", onChange);
+}
+
+function isDesktopSidebarViewport() {
+  return window.matchMedia(desktopSidebarQuery).matches;
+}
 
 export default function Layout({ children, hideMobileHeader = false, hideBottomNav = false, hideSidebar = false, appearance }) {
   const [isSidebarOpen, setIsSidebarOpen] = useState(false);
+  const [isDesktopSidebarOpen, setIsDesktopSidebarOpen] = useState(true);
+  const isDesktop = useSyncExternalStore(subscribeToDesktopSidebar, isDesktopSidebarViewport, () => false);
   const [isProfileOpen, setIsProfileOpen] = useState(false);
   const [showNotifications, setShowNotifications] = useState(false);
   const [announcements, setAnnouncements] = useState([]);
   const [financeNotifications, setFinanceNotifications] = useState([]);
+  const [lmsNotifications, setLmsNotifications] = useState([]);
+  const [lmsUnreadCount, setLmsUnreadCount] = useState(0);
   const notifRef = useRef(null);
   const notifRefMobile = useRef(null);
   const profileRef = useRef(null);
+  const sidebarTriggerRef = useRef(null);
   const location = useLocation();
   const navigate = useNavigate();
   const financePath = /^\/(dashboard-finance|menu-finance|buku-transaksi|laporan-keuangan|profit|balance-sheet|transaksi-pemasukan|transaksi-pengeluaran|history-invoice|invoice-penagihan|anggaran|realisasi|salary|reimbursement|finance|bills|vendors|coa|journal|general-ledger|reconciliation|rekening|cashflow|transfer)(\/|$)/;
   const isFinancePage = appearance === "finance" || financePath.test(location.pathname);
+  const isLmsPage = !isFinancePage && lmsPath.test(location.pathname);
+  const isLmsDashboard = appearance === "lms-dashboard";
+  const isSidebarExpanded = isDesktop ? isDesktopSidebarOpen : isSidebarOpen;
+
+  const toggleLmsSidebar = (event) => {
+    if (isDesktop) {
+      setIsDesktopSidebarOpen(open => !open);
+    } else {
+      sidebarTriggerRef.current = event.currentTarget;
+      setIsSidebarOpen(open => !open);
+    }
+  };
+
+  const closeLmsSidebar = useCallback(() => {
+    setIsSidebarOpen(false);
+    if (!isDesktop) sidebarTriggerRef.current?.focus();
+  }, [isDesktop]);
+
+  useEffect(() => {
+    if (!isLmsPage || isDesktop || !isSidebarOpen) return;
+
+    function handleEscape(event) {
+      if (event.key === "Escape") closeLmsSidebar();
+    }
+
+    document.addEventListener("keydown", handleEscape);
+    return () => document.removeEventListener("keydown", handleEscape);
+  }, [isLmsPage, isDesktop, isSidebarOpen, closeLmsSidebar]);
 
   useEffect(() => {
     function handleClickOutside(event) {
@@ -54,6 +101,61 @@ export default function Layout({ children, hideMobileHeader = false, hideBottomN
       .catch(console.error);
   }, []);
 
+  const loadLmsNotifications = useCallback(async () => {
+    try {
+      const response = await lmsFetch("/api/lms_notifications.php?limit=30");
+      const result = await response.json();
+      if (response.ok && result.status === "success") {
+        setLmsNotifications(result.data?.notifications || []);
+        setLmsUnreadCount(Number(result.data?.unread_count || 0));
+      }
+    } catch {
+      // Keep the header available if the notification endpoint is temporarily offline.
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!isLmsPage) return undefined;
+    const initialTimer = setTimeout(() => void loadLmsNotifications(), 0);
+    const interval = setInterval(loadLmsNotifications, 30000);
+    window.addEventListener("lms_notifications_updated", loadLmsNotifications);
+    return () => {
+      clearTimeout(initialTimer);
+      clearInterval(interval);
+      window.removeEventListener("lms_notifications_updated", loadLmsNotifications);
+    };
+  }, [isLmsPage, loadLmsNotifications, location.pathname]);
+
+  const markLmsNotificationRead = async (notification) => {
+    if (!notification.read_at) {
+      setLmsNotifications((current) => current.map((item) => item.id === notification.id ? { ...item, read_at: new Date().toISOString() } : item));
+      setLmsUnreadCount((count) => Math.max(0, count - 1));
+      try {
+        await lmsFetch("/api/lms_notifications.php", {
+          method: "POST",
+          credentials: "include",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ action: "mark_read", id: notification.id }),
+        });
+      } catch { /* The item remains readable; the next refresh reconciles its status. */ }
+    }
+    setShowNotifications(false);
+    if (notification.target_url) navigate(notification.target_url);
+  };
+
+  const markAllLmsNotificationsRead = async () => {
+    setLmsNotifications((current) => current.map((item) => ({ ...item, read_at: item.read_at || new Date().toISOString() })));
+    setLmsUnreadCount(0);
+    try {
+      await lmsFetch("/api/lms_notifications.php", {
+        method: "POST",
+        credentials: "include",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "mark_all_read" }),
+      });
+    } catch { void loadLmsNotifications(); }
+  };
+
   const loadFinanceNotifications = async () => {
     const notifs = [];
 
@@ -75,7 +177,7 @@ export default function Layout({ children, hideMobileHeader = false, hideBottomN
               type: "bill",
               category: "Tagihan Vendor",
               title: `Tagihan ${b.id} - ${b.vendor || 'Vendor'}`,
-              desc: `${formatRp(b.total)} • Status: Belum Dibayar`,
+              desc: `${formatRp(b.total)} â€¢ Status: Belum Dibayar`,
               date: b.jatuhTempo ? `Jatuh tempo: ${b.jatuhTempo}` : (b.tanggal || ""),
               link: "/bills",
               color: "amber"
@@ -252,9 +354,9 @@ export default function Layout({ children, hideMobileHeader = false, hideBottomN
       "/lms/tagihan": "Tagihan Keuangan",
       "/lms/classes": "Daftar Kelas",
       "/lms/kelas-saya": "Kelas Saya",
-      "/lms/kalender": "Kalender Pertemuan",
-      "/lms/agenda": "Agenda",
-      "/lms/materi": "Materi",
+      "/lms/kalender": "Kalender Kelas",
+      "/lms/agenda": "Agenda Program",
+      "/lms/materi": "Bab & Materi",
       "/lms/tugas-quiz": "Tugas & Quiz",
       "/lpk-tugas": "Assignments",
       "/lpk-quiz": "Quiz",
@@ -262,7 +364,36 @@ export default function Layout({ children, hideMobileHeader = false, hideBottomN
       "/lpk-absensi-siswa": "Student Attendance",
       "/lpk-intensif": "Student Management",
       "/dashboard-creativa": "Dashboard LMS",
-      "/lms/siswa": "Student Management",
+      "/lms/program": "Program",
+      "/lms/batch": "Batch (Angkatan)",
+      "/lms/siswa": "Data Siswa",
+      "/lms/sensei": "Sensei (Pengajar)",
+      "/lms/enrollment": "Siswa Aktif per Kelas",
+      "/lms/courses": "Kurikulum",
+      "/lms/modules": "Modul Kurikulum",
+      "/lms/lessons": "Materi Pelajaran",
+      "/lms/learning-path": "Alur Belajar",
+      "/lms/can-do": "Target & Capaian Can-do",
+      "/lms/kompetensi-nilai": "Kompetensi Siswa",
+      "/lms/gradebook": "Kelola Nilai",
+      "/lms/nilai-siswa": "Rekap Nilai Siswa",
+      "/lms/learning-progress": "Learning Progress",
+      "/lms/listening": "Listening (Choukai)",
+      "/lms/reading": "Reading (Dokkai)",
+      "/lms/writing": "Writing (Sakubun)",
+      "/lms/speaking": "Speaking (Hanashikata)",
+      "/lms/kaiwa": "Percakapan (Kaiwa)",
+      "/lms/analytics-siswa": "Progress Siswa",
+      "/lms/analytics-kelas": "Progress Kelas",
+      "/lms/analytics-kompetensi": "Analitik Kompetensi",
+      "/lms/analytics-kaiwa": "Analitik Percakapan (Kaiwa)",
+      "/lms/evaluasi-kaiwa": "Evaluasi Kaiwa AI Siswa",
+      "/lms/laporan-akademik": "Laporan Akademik",
+      "/lms/siswa-notes": "Catatan Perkembangan Siswa",
+      "/lms/settings": "Pengaturan Umum LMS",
+      "/lms/rubrik": "Rubrik Penilaian",
+      "/lms/ai-settings": "Pengaturan Kaiwa AI",
+      "/lms/audit-log": "Riwayat Aktivitas LMS",
       "/lpk-nilai": "Grades & Scores",
       "/lms/leaderboard": "Papan Peringkat",
       "/lms/instructor": "Instructor",
@@ -276,7 +407,7 @@ export default function Layout({ children, hideMobileHeader = false, hideBottomN
       "/lms/diskusi": "Diskusi",
       "/lms/nilai": "Nilai",
       "/lms/latihan-kaiwa": "Latihan Kaiwa Online",
-      "/lms/kotoba": "Kotoba",
+      "/lms/kotoba": "Latihan Kosakata",
       "/lms/absensi": "Attendance",
       "/employees": "Manage Employees",
       "/positions": "Position Master",
@@ -340,29 +471,45 @@ export default function Layout({ children, hideMobileHeader = false, hideBottomN
   };
 
   const totalNotifications = financeNotifications.length + announcements.length;
+  const notificationBadgeCount = isLmsPage ? lmsUnreadCount : totalNotifications;
+  const hasNotificationsToShow = isLmsPage ? lmsNotifications.length > 0 : totalNotifications > 0;
 
   const renderNotificationDropdown = (isMobile = false) => (
-    <div className={`absolute right-0 ${isMobile ? 'mt-2 w-72' : 'mt-3 w-84 md:w-96'} bg-white rounded-2xl shadow-2xl border border-slate-200/90 overflow-hidden z-50 animate-in fade-in zoom-in-95 duration-150`}>
+    <div className={`absolute ${isMobile && isLmsPage ? 'inset-x-3 top-full mt-2 sm:left-auto sm:right-5 sm:w-80' : isMobile ? 'right-0 mt-2 w-72' : 'right-0 mt-3 w-84 md:w-96'} bg-white rounded-2xl shadow-2xl border border-slate-200/90 overflow-hidden z-50 animate-in fade-in zoom-in-95 duration-150`}>
       <div className="p-3.5 border-b border-slate-100 bg-slate-50/90 flex items-center justify-between">
-        <h3 className="font-bold text-slate-800 text-xs md:text-sm">Notifikasi Keuangan & Sistem</h3>
-        <span className={`text-[10px] md:text-[11px] font-bold px-2 py-0.5 rounded-full ${totalNotifications > 0 ? "bg-rose-100 text-rose-600" : "bg-slate-100 text-slate-500"
+        <h3 className="font-bold text-slate-800 text-xs md:text-sm">{isLmsPage ? 'Notifikasi' : 'Notifikasi Keuangan & Sistem'}</h3>
+        <span className={`text-[10px] md:text-[11px] font-bold px-2 py-0.5 rounded-full ${notificationBadgeCount > 0 ? "bg-rose-100 text-rose-600" : "bg-slate-100 text-slate-500"
           }`}>
-          {totalNotifications} Baru
+          {notificationBadgeCount} Belum dibaca
         </span>
+        {isLmsPage && lmsUnreadCount > 0 && <button onClick={markAllLmsNotificationsRead} className="ml-2 inline-flex items-center gap-1 text-[10px] font-semibold text-blue-600 hover:text-blue-800"><Check size={13} />Tandai dibaca</button>}
       </div>
 
       <div className={`${isMobile ? 'max-h-64' : 'max-h-96'} overflow-y-auto divide-y divide-slate-100`}>
-        {totalNotifications === 0 ? (
+        {!hasNotificationsToShow ? (
           <div className="p-6 md:p-8 text-center">
             <div className="w-10 h-10 rounded-full bg-emerald-50 text-emerald-500 flex items-center justify-center mx-auto mb-2">
               <CheckCircle2 className="w-5 h-5" />
             </div>
             <p className="text-xs font-semibold text-slate-700">Semua Beres!</p>
-            <p className="text-[11px] text-slate-400 mt-0.5">Tidak ada tagihan atau pembayaran yang menunggu.</p>
+            <p className="text-[11px] text-slate-400 mt-0.5">{isLmsPage ? "Aktivitas LMS terbaru akan muncul di sini." : "Tidak ada tagihan atau pembayaran yang menunggu."}</p>
           </div>
         ) : (
           <>
-            {financeNotifications.map((item) => (
+            {isLmsPage && lmsNotifications.map((item) => (
+              <button key={item.id} type="button" onClick={() => markLmsNotificationRead(item)} className={`flex w-full items-start gap-3 p-3 text-left transition hover:bg-slate-50 ${item.read_at ? "bg-white" : "bg-blue-50/60"}`}>
+                <span className={`mt-0.5 grid h-8 w-8 shrink-0 place-items-center rounded-full ${item.category === "Forum Diskusi" ? "bg-violet-50 text-violet-600" : item.category === "Pengumuman LMS" ? "bg-sky-50 text-sky-600" : "bg-blue-50 text-blue-600"}`}>
+                  {item.category === "Forum Diskusi" ? <MessageSquare size={16} /> : item.category === "Pengumuman LMS" ? <Megaphone size={16} /> : <Bell size={16} />}
+                </span>
+                <span className="min-w-0 flex-1">
+                  <span className="flex items-center justify-between gap-2"><span className="text-[9px] font-bold uppercase tracking-wider text-blue-700">{item.category}</span><span className="shrink-0 text-[10px] text-slate-400">{item.created_at ? new Date(item.created_at).toLocaleString("id-ID", { dateStyle: "short", timeStyle: "short" }) : ""}</span></span>
+                  <span className="mt-0.5 block truncate text-xs font-bold text-slate-800">{item.title}</span>
+                  <span className="mt-0.5 block line-clamp-2 text-[11px] leading-relaxed text-slate-500">{item.message}</span>
+                </span>
+                {!item.read_at && <span className="mt-2 h-2 w-2 shrink-0 rounded-full bg-blue-600" />}
+              </button>
+            ))}
+            {!isLmsPage && financeNotifications.map((item) => (
               <div
                 key={item.id}
                 onClick={() => {
@@ -409,7 +556,7 @@ export default function Layout({ children, hideMobileHeader = false, hideBottomN
               </div>
             ))}
 
-            {announcements.map((item, idx) => (
+            {!isLmsPage && announcements.map((item, idx) => (
               <div
                 key={`ann-${idx}`}
                 onClick={() => setShowNotifications(false)}
@@ -440,7 +587,7 @@ export default function Layout({ children, hideMobileHeader = false, hideBottomN
         )}
       </div>
 
-      {totalNotifications > 0 && (
+      {hasNotificationsToShow && (
         <div className="p-2.5 bg-slate-50 border-t border-slate-100 text-center">
           <span className="text-[11px] font-semibold text-slate-500">
             Klik notifikasi untuk membuka transaksi / dokumen terkait
@@ -451,13 +598,18 @@ export default function Layout({ children, hideMobileHeader = false, hideBottomN
   );
 
   return (
-    <div className={`flex h-screen overflow-hidden bg-slate-50 text-slate-900 font-sans ${isFinancePage ? "finance-dashboard-shell" : ""}`}>
+    <div className={`flex overflow-hidden bg-slate-50 text-slate-900 font-sans ${isLmsPage ? "h-dvh" : "h-screen"} ${isFinancePage ? "finance-dashboard-shell" : ""}`}>
 
-      {!hideSidebar && (
-        <Sidebar isOpen={isSidebarOpen} setIsOpen={setIsSidebarOpen} appearance={isFinancePage ? "finance" : undefined} />
+      {!hideSidebar && (!isLmsPage || isSidebarExpanded) && (
+        <Sidebar
+          isOpen={isSidebarOpen && (!isLmsPage || !isDesktop)}
+          setIsOpen={isLmsPage ? closeLmsSidebar : setIsSidebarOpen}
+          appearance={isFinancePage ? "finance" : undefined}
+          hideCollapseButton={isLmsPage}
+        />
       )}
 
-      <div className="flex flex-col flex-1 h-full relative w-full overflow-hidden">
+      <div className={`relative flex h-full flex-1 flex-col overflow-hidden ${isLmsPage ? "min-w-0" : "w-full"}`}>
 
         {/* Desktop Top Bar (Hidden on Mobile) */}
         {/* Desktop Top Bar (Hidden on Mobile) */}
@@ -546,9 +698,9 @@ export default function Layout({ children, hideMobileHeader = false, hideBottomN
                   title="Notifikasi Keuangan & Sistem"
                 >
                   <Bell className="w-5 h-5" />
-                  {totalNotifications > 0 && (
+                  {notificationBadgeCount > 0 && (
                     <span className="absolute top-0.5 right-0.5 min-w-[18px] h-[18px] px-1 bg-rose-500 text-white rounded-full text-[10px] font-bold flex items-center justify-center shadow-xs animate-pulse">
-                      {totalNotifications > 99 ? "99+" : totalNotifications}
+                      {notificationBadgeCount > 99 ? "99+" : notificationBadgeCount}
                     </span>
                   )}
                 </button>
@@ -659,37 +811,54 @@ export default function Layout({ children, hideMobileHeader = false, hideBottomN
             </div>
           </header>
         ) : (
-          <header className={`finance-topbar hidden md:flex shrink-0 items-center justify-between bg-white/80 backdrop-blur-lg px-8 h-[72px] z-10 border-b border-slate-200`}>
-            <div className="font-bold text-slate-900 tracking-wide text-base lg:text-lg flex items-center gap-3">
-              <button
-                className="p-1.5 rounded-lg text-slate-500 hover:text-slate-800 hover:bg-slate-100 transition-colors"
-                aria-label="Toggle navigasi"
-                onClick={() => setIsSidebarOpen(prev => !prev)}
-              >
-                <Menu className="w-5 h-5" />
-              </button>
-              {getPageTitle()}
+          <header className={`finance-topbar z-10 hidden shrink-0 items-center justify-between border-b border-slate-200/80 bg-white/90 px-6 lg:px-8 backdrop-blur-lg ${isLmsPage ? "h-16" : "h-[72px]"} ${isLmsPage && !hideMobileHeader ? "lg:flex" : "md:flex"}`}>
+            <div className="flex items-center gap-3 min-w-0">
+              {(!isLmsPage || !hideSidebar) && (
+                <button
+                  type="button"
+                  className="inline-flex h-9 w-9 items-center justify-center rounded-xl border border-slate-200/80 bg-white text-slate-500 shadow-2xs transition-colors hover:border-slate-300 hover:bg-slate-50 hover:text-slate-800 cursor-pointer"
+                  aria-label={isLmsPage ? (isSidebarExpanded ? "Tutup navigasi" : "Buka navigasi") : "Toggle navigasi"}
+                  aria-expanded={isLmsPage ? isSidebarExpanded : undefined}
+                  aria-controls={isLmsPage && isSidebarExpanded ? "app-sidebar" : undefined}
+                  onClick={isLmsPage ? toggleLmsSidebar : () => setIsSidebarOpen(prev => !prev)}
+                >
+                  <Menu className="w-4 h-4" />
+                </button>
+              )}
+              <div className="min-w-0 flex items-center gap-2.5">
+                {isLmsPage && !isLmsDashboard && (
+                  <span className="hidden xl:inline-flex items-center rounded-md bg-slate-100 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-slate-500">
+                    LMS Akademik
+                  </span>
+                )}
+                <h1 className="truncate font-bold text-slate-900 tracking-tight text-base lg:text-lg">
+                  {getPageTitle()}
+                </h1>
+              </div>
             </div>
 
-            <div className="flex items-center gap-6">
-              <button className="flex items-center gap-2 border border-slate-200 bg-white rounded-full px-4 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-50 hover:border-slate-300 transition-all shadow-sm">
-                <svg viewBox="0 0 24 24" fill="none" className="w-4 h-4 text-slate-700">
-                  <circle cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="2.5" />
-                  <path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" />
-                  <path d="M12 17h.01" stroke="currentColor" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round" />
-                </svg>
-                Guide
-              </button>
+            <div className="flex items-center gap-4 lg:gap-5">
+              {!isLmsDashboard && (
+                <button type="button" className="flex items-center gap-2 border border-slate-200 bg-white rounded-full px-3.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 hover:border-slate-300 transition-all shadow-2xs cursor-pointer">
+                  <svg viewBox="0 0 24 24" fill="none" className="w-4 h-4 text-slate-600">
+                    <circle cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="2.2" />
+                    <path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" />
+                    <path d="M12 17h.01" stroke="currentColor" strokeWidth="2.8" strokeLinecap="round" strokeLinejoin="round" />
+                  </svg>
+                  Guide
+                </button>
+              )}
               <div className="relative" ref={notifRef}>
                 <button
+                  type="button"
                   onClick={() => setShowNotifications(!showNotifications)}
-                  className="text-slate-400 hover:text-navy-900 relative p-2 rounded-full hover:bg-slate-100 transition-colors"
+                  className="text-slate-500 hover:text-slate-800 relative inline-flex h-9 w-9 items-center justify-center rounded-full hover:bg-slate-100 transition-colors cursor-pointer"
                   title="Notifikasi"
                 >
                   <Bell className="w-5 h-5" />
-                  {totalNotifications > 0 && (
+                  {notificationBadgeCount > 0 && (
                     <span className="absolute top-0.5 right-0.5 min-w-[18px] h-[18px] px-1 bg-rose-500 text-white rounded-full text-[10px] font-bold flex items-center justify-center shadow-xs animate-pulse">
-                      {totalNotifications > 99 ? "99+" : totalNotifications}
+                      {notificationBadgeCount > 99 ? "99+" : notificationBadgeCount}
                     </span>
                   )}
                 </button>
@@ -804,22 +973,44 @@ export default function Layout({ children, hideMobileHeader = false, hideBottomN
 
         {/* Mobile Header (Hidden on Desktop & Tablet) */}
         {(!hideMobileHeader || isFinancePage) && (
-          <header className="flex md:hidden shrink-0 items-center justify-between bg-white px-4 py-3 shadow-sm z-10 border-b border-slate-100">
-            <div className="flex items-center gap-3">
-              {isFinancePage ? <div className="finance-mobile-brand flex items-center gap-2"><img className="w-[35px] h-[35px] object-contain rounded-full" src={logo} alt="Logo LPK Creativa" /><span className="text-[9px] leading-[1.45] text-navy-900 font-bold">LPK CREATIVA<br />BRIDGING INTERNATIONAL</span></div> : <span className="text-base font-bold text-navy-900 tracking-wide">{getPageTitle()}</span>}
+          <header className={`z-10 flex shrink-0 items-center justify-between bg-white ${isLmsPage ? "relative gap-2 border-b border-slate-200 px-3 py-2 pt-[max(0.5rem,env(safe-area-inset-top))] sm:px-5 lg:hidden" : "border-b border-slate-100 px-4 py-3 shadow-sm md:hidden"}`}>
+            <div className={`flex items-center ${isLmsPage ? "min-w-0 gap-2" : "gap-3"}`}>
+              {isLmsPage && !hideSidebar && (
+                <button
+                  type="button"
+                  className="grid h-11 w-11 shrink-0 place-items-center rounded-xl text-slate-700 hover:bg-slate-100"
+                  aria-label={isSidebarExpanded ? "Tutup navigasi" : "Buka navigasi"}
+                  aria-expanded={isSidebarExpanded}
+                  aria-controls={isSidebarExpanded ? "app-sidebar" : undefined}
+                  onClick={toggleLmsSidebar}
+                >
+                  <Menu aria-hidden="true" className="h-5 w-5" />
+                </button>
+              )}
+              {isFinancePage ? <div className="finance-mobile-brand flex items-center gap-2"><img className="w-[35px] h-[35px] object-contain rounded-full" src={logo} alt="Logo LPK Creativa" /><span className="text-[9px] leading-[1.45] text-navy-900 font-bold">LPK CREATIVA<br />BRIDGING INTERNATIONAL</span></div> : <span className={`text-base font-bold text-navy-900 ${isLmsPage ? "truncate" : "tracking-wide"}`}>{getPageTitle()}</span>}
             </div>
-            <div className="flex items-center gap-3">
-              {!hideSidebar && <button className="rounded-lg p-2 text-slate-600 hover:bg-slate-100" aria-label="Buka navigasi" onClick={() => setIsSidebarOpen(true)}><Menu className="w-5 h-5" /></button>}
-              <div className="relative" ref={notifRefMobile}>
+            <div className={`flex items-center ${isLmsPage ? "shrink-0 gap-2" : "gap-3"}`}>
+              {!isLmsPage && !hideSidebar && (
+                <button
+                  type="button"
+                  className="rounded-lg p-2 text-slate-600 hover:bg-slate-100"
+                  aria-label="Buka navigasi"
+                  onClick={() => setIsSidebarOpen(true)}
+                >
+                  <Menu className="w-5 h-5" />
+                </button>
+              )}
+              <div className={isLmsPage ? undefined : "relative"} ref={notifRefMobile}>
                 <button
                   onClick={() => setShowNotifications(!showNotifications)}
-                  className="text-slate-400 relative p-1.5"
-                  title="Notifikasi"
+                  className={`relative ${isLmsPage ? "grid h-11 w-11 place-items-center rounded-xl text-slate-600 hover:bg-slate-100" : "p-1.5 text-slate-400"}`}
+                  aria-label="Notifikasi"
+                  aria-expanded={showNotifications}
                 >
                   <Bell className="w-5 h-5" />
-                  {totalNotifications > 0 && (
+                  {notificationBadgeCount > 0 && (
                     <span className="absolute top-0 right-0 min-w-[16px] h-[16px] px-1 bg-rose-500 text-white rounded-full text-[9px] font-bold flex items-center justify-center shadow-xs animate-pulse">
-                      {totalNotifications > 99 ? "99+" : totalNotifications}
+                      {notificationBadgeCount > 99 ? "99+" : notificationBadgeCount}
                     </span>
                   )}
                 </button>
@@ -832,12 +1023,12 @@ export default function Layout({ children, hideMobileHeader = false, hideBottomN
           </header>
         )}
 
-        <main className={`finance-layout-content flex-1 overflow-y-auto w-full p-4 md:p-6 lg:p-8 bg-slate-50 pb-24 md:pb-8 ${isFinancePage ? "is-finance" : ""}`}>
+        <main className={`finance-layout-content min-h-0 w-full flex-1 overflow-y-auto bg-slate-50 ${isLmsPage ? "overscroll-contain [scrollbar-width:thin] [scrollbar-color:#cbd5e1_transparent]" : ""} ${isLmsDashboard ? "" : isLmsPage ? "p-4 sm:p-6 lg:p-8" : "p-4 pb-24 md:p-6 md:pb-8 lg:p-8"} ${isFinancePage ? "is-finance" : ""}`}>
           {children}
         </main>
 
         {/* Mobile Bottom Navigation (Selalu tampil di mobile) */}
-        {!hideBottomNav && <BottomNav appearance={isFinancePage ? "finance" : appearance} onOpenMenu={() => setIsSidebarOpen(true)} />}
+        {!hideBottomNav && <BottomNav appearance={isLmsPage ? "lms" : isFinancePage ? "finance" : appearance} onOpenMenu={() => setIsSidebarOpen(true)} />}
       </div>
     </div>
   );

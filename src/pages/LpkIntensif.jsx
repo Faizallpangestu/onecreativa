@@ -1,14 +1,13 @@
+import { moduleApi } from '../utils/moduleApi';
+import { lmsFetch as fetch } from '../utils/lmsFetch';
 import { useState, useMemo, useEffect } from 'react';
 import Layout from '../components/Layout';
 import bannerStudents from '../assets/banner_students_intensif.jpg';
 import Swal from 'sweetalert2';
 import * as XLSX from 'xlsx';
+import QRCode from 'react-qr-code';
 import {
-  getStoredStudents,
   saveStoredStudents,
-  addStoredStudent,
-  updateStoredStudent,
-  deleteStoredStudent,
   getAvatarFromEmail
 } from '../services/lmsStudentData';
 import {
@@ -38,14 +37,17 @@ import {
   Save,
   Trash2,
   Check,
-  RefreshCw
+  RefreshCw,
+  KeyRound,
+  QrCode
 } from 'lucide-react';
 
 export default function LpkIntensif() {
-  const [students, setStudents] = useState(() => getStoredStudents());
+  const [students, setStudents] = useState([]);
   const [selectedIds, setSelectedIds] = useState([]);
   const [loading, setLoading] = useState(false);
   const [syncingWeb, setSyncingWeb] = useState(false);
+  const [loadError, setLoadError] = useState('');
 
   const fetchStudentsFromDb = async () => {
     try {
@@ -55,11 +57,71 @@ export default function LpkIntensif() {
       if (json.status === 'success' && Array.isArray(json.data)) {
         setStudents(json.data);
         saveStoredStudents(json.data);
+        setLoadError('');
+      } else {
+        throw new Error(json.message || 'API Data Siswa mengembalikan respons gagal.');
       }
     } catch (err) {
+      setLoadError(err.message || 'Data siswa gagal dimuat dari server.');
       console.error('Gagal mengambil data siswa dari backend:', err);
     } finally {
       setLoading(false);
+    }
+  };
+
+  const handleSetLmsPassword = async (student) => {
+    if (!student.email) {
+      await Swal.fire('Email siswa belum tersedia', 'Isi email siswa terlebih dahulu untuk membuat akun LMS.', 'info');
+      return;
+    }
+    const result = await Swal.fire({
+      title: 'Atur Password LMS Siswa',
+      html: '<p class="text-sm text-slate-600">Password ini khusus untuk dashboard LMS. Siswa akan diminta menggantinya setelah login pertama.</p><input id="student-lms-password" type="password" class="swal2-input" autocomplete="new-password" placeholder="Password baru"><input id="student-lms-password-confirm" type="password" class="swal2-input" autocomplete="new-password" placeholder="Ulangi password">',
+      showCancelButton: true,
+      confirmButtonText: 'Simpan Password',
+      cancelButtonText: 'Batal',
+      preConfirm: () => {
+        const password = document.getElementById('student-lms-password')?.value || '';
+        const confirmation = document.getElementById('student-lms-password-confirm')?.value || '';
+        if (password.length < 12 || password.length > 72 || !/[A-Za-z]/.test(password) || !/[0-9]/.test(password)) {
+          Swal.showValidationMessage('Password harus 12–72 karakter dan memuat huruf serta angka.');
+          return false;
+        }
+        if (password !== confirmation) {
+          Swal.showValidationMessage('Ulangan password tidak sama.');
+          return false;
+        }
+        return password;
+      }
+    });
+    if (!result.isConfirmed) return;
+    try {
+      const response = await fetch('/api/lms_academic.php?action=set_student_password', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ student_id: student.id, password: result.value })
+      });
+      const json = await response.json();
+      if (!response.ok || json.status !== 'success') throw new Error(json.message || 'Password LMS tidak dapat disimpan.');
+      await fetchStudentsFromDb();
+      await Swal.fire('Password LMS tersimpan', 'Siswa akan diminta mengganti password setelah login pertama.', 'success');
+    } catch (error) {
+      Swal.fire('Gagal menyimpan password', error.message || 'Terjadi kesalahan saat mengatur password LMS.', 'error');
+    }
+  };
+
+  const handleStudentBadge = async (student, rotate = false) => {
+    try {
+      setBadgeBusy(true);
+      const badge = rotate
+        ? await moduleApi('lms_student_attendance', 'post', { action: 'reissue_badge', student_id: student.id })
+        : await moduleApi(`lms_student_attendance?action=badge&student_id=${encodeURIComponent(student.id)}`);
+      setBadgePreview({ ...badge, name: badge.name || student.name, nis: badge.nis || student.studentId });
+      setIsDetailModalOpen(false);
+    } catch (error) {
+      Swal.fire('Barcode kartu belum tersedia', error.message || 'Gagal membuat barcode siswa.', 'error');
+    } finally {
+      setBadgeBusy(false);
     }
   };
 
@@ -67,22 +129,24 @@ export default function LpkIntensif() {
     if (syncingWeb) return;
     try {
       setSyncingWeb(true);
-      const syncRes = await fetch('/api/lms_academic.php?action=sync_web_students');
+      const syncRes = await fetch('/api/lms_academic.php?action=sync_web_students', { method: 'POST' });
       const syncJson = await syncRes.json();
-      await fetchStudentsFromDb();
-      if (syncJson?.status === 'success') {
-        const d = syncJson.data || {};
-        Swal.fire({
-          toast: true,
-          position: 'top-end',
-          icon: 'success',
-          title: `Sinkron creativabridging.com: +${d.inserted ?? 0} baru, ${d.updated ?? 0} update, -${d.deleted ?? 0} terhapus`,
-          showConfirmButton: false,
-          timer: 2800
-        });
+      if (syncJson?.status !== 'success') {
+        throw new Error(syncJson?.message || 'Sinkronisasi web gagal.');
       }
+      await fetchStudentsFromDb();
+      const d = syncJson.data || {};
+      Swal.fire({
+        toast: true,
+        position: 'top-end',
+        icon: 'success',
+        title: `Sinkron creativabridging.com: +${d.inserted ?? 0} baru, ${d.updated ?? 0} update, ${d.archived ?? 0} dinonaktifkan`,
+        showConfirmButton: false,
+        timer: 2800
+      });
     } catch (err) {
       console.error('Gagal sinkronisasi web:', err);
+      setLoadError(err.message || 'Sinkronisasi web gagal.');
       Swal.fire('Gagal Sinkron', 'Tidak dapat terhubung ke creativabridging.com saat ini.', 'error');
     } finally {
       setSyncingWeb(false);
@@ -93,15 +157,6 @@ export default function LpkIntensif() {
   useEffect(() => {
     fetchStudentsFromDb();
 
-    const handleSync = () => {
-      setStudents(getStoredStudents());
-    };
-    window.addEventListener('lms_data_sync', handleSync);
-    window.addEventListener('storage', handleSync);
-    return () => {
-      window.removeEventListener('lms_data_sync', handleSync);
-      window.removeEventListener('storage', handleSync);
-    };
   }, []);
 
   // Tab State: Siswa Resmi (Lunas/DP) vs Calon Pendaftar (Belum Bayar)
@@ -126,6 +181,8 @@ export default function LpkIntensif() {
   const [formMode, setFormMode] = useState('create'); // 'create' | 'edit'
   const [currentStudent, setCurrentStudent] = useState(null);
   const [isDetailModalOpen, setIsDetailModalOpen] = useState(false);
+  const [badgePreview, setBadgePreview] = useState(null);
+  const [badgeBusy, setBadgeBusy] = useState(false);
 
   // Form Input State
   const [formData, setFormData] = useState({
@@ -157,7 +214,7 @@ export default function LpkIntensif() {
     const intensifList = students.filter(isIntensifOnly);
     const officialList = intensifList.filter(s => s.isOfficialStudent !== false && s.status !== 'Menunggu Pembayaran');
     const pendingList = intensifList.filter(s => s.isOfficialStudent === false || s.status === 'Menunggu Pembayaran');
-    const activeCount = officialList.filter(s => s.status?.includes('Aktif')).length;
+    const activeCount = officialList.filter(s => s.status?.startsWith('Aktif')).length;
     const inactiveCount = officialList.filter(s => s.status === 'Nonaktif').length;
     const graduatedCount = officialList.filter(s => s.status === 'Alumni' || s.status === 'Lulus Program').length;
     return {
@@ -263,9 +320,7 @@ export default function LpkIntensif() {
 
   // Open Edit Student Modal
   const handleOpenEdit = (student) => {
-    setFormData({
-      ...student
-    });
+    setFormData({ ...student, status: student.status?.startsWith('Aktif') ? 'Aktif' : student.status });
     setCurrentStudent(student);
     setFormMode('edit');
     setIsFormModalOpen(true);
@@ -277,84 +332,56 @@ export default function LpkIntensif() {
     setIsDetailModalOpen(true);
   };
 
-  // Save Student (Create or Edit)
-  const handleSaveStudent = (e) => {
-    e.preventDefault();
-    if (!formData.name.trim()) {
-      Swal.fire('Nama Diperlukan', 'Silakan masukkan nama siswa.', 'warning');
-      return;
+  const handleSaveStudent = async (event) => {
+    event.preventDefault();
+    try {
+      const status = formData.status?.startsWith('Aktif') ? 'Aktif' : formData.status;
+      await moduleApi('lpk_intensif', 'post', {
+        id: formMode === 'edit' ? currentStudent.id : undefined,
+        nama_lengkap: formData.name.trim(),
+        no_ktp: formData.nik.trim(),
+        nis: formData.studentId || '',
+        program: formData.program,
+        email: String(formData.email || '').trim(),
+        no_wa: String(formData.phone || '').trim(),
+        alamat: formData.address || '',
+        status,
+      });
+      setIsFormModalOpen(false);
+      await fetchStudentsFromDb();
+      Swal.fire('Data siswa tersimpan', formMode === 'create' ? 'Buka Pendaftaran ke Kelas untuk memasukkan siswa ke rombel.' : 'Perubahan tersedia di daftar siswa.', 'success');
+    } catch (err) {
+      Swal.fire('Siswa belum tersimpan', err.message, 'error');
     }
-    if (!formData.nik.trim()) {
-      Swal.fire('NIK Diperlukan', 'Silakan masukkan nomor induk kependudukan siswa.', 'warning');
-      return;
-    }
-
-    const resolvedAvatar = getAvatarFromEmail(formData.email, formData.name);
-
-    if (formMode === 'create') {
-      addStoredStudent({
-        ...formData,
-        avatar: resolvedAvatar
-      });
-      setStudents(getStoredStudents());
-      Swal.fire({
-        icon: 'success',
-        title: 'Siswa Berhasil Ditambahkan!',
-        text: `${formData.name} telah terdaftar dalam sistem LMS dan terhubung ke Tugas, Quiz, Nilai & Leaderboard.`,
-        timer: 1600,
-        showConfirmButton: false
-      });
-    } else {
-      updateStoredStudent(currentStudent.id, {
-        ...formData,
-        avatar: resolvedAvatar
-      });
-      setStudents(getStoredStudents());
-      Swal.fire({
-        icon: 'success',
-        title: 'Data Siswa Diperbarui!',
-        text: `Data ${formData.name} berhasil disimpan.`,
-        timer: 1600,
-        showConfirmButton: false
-      });
-    }
-    setIsFormModalOpen(false);
   };
 
-  // Delete Student
-  const handleDeleteStudent = (student) => {
-    Swal.fire({
-      title: 'Hapus Siswa?',
-      html: `Apakah Anda yakin ingin menghapus data siswa <b>${student.name}</b> (${student.studentId})?`,
-      icon: 'warning',
-      showCancelButton: true,
-      confirmButtonColor: '#ef4444',
-      cancelButtonColor: '#64748b',
-      confirmButtonText: 'Ya, Hapus Data',
-      cancelButtonText: 'Batal'
-    }).then((result) => {
-      if (result.isConfirmed) {
-        deleteStoredStudent(student.id);
-        setStudents(getStoredStudents());
-        setSelectedIds(prev => prev.filter(id => id !== student.id));
-        Swal.fire('Terhapus!', `Siswa ${student.name} telah dihapus.`, 'success');
-      }
-    });
+  const handleToggleStatus = async (student) => {
+    const nextStatus = student.status?.startsWith('Aktif') ? 'Nonaktif' : 'Aktif';
+    try {
+      await moduleApi('lpk_intensif', 'post', { id: student.id, status: nextStatus });
+      await fetchStudentsFromDb();
+      Swal.fire('Status diperbarui', 'Status kepesertaan: ' + nextStatus, 'success');
+    } catch (err) {
+      Swal.fire('Status belum tersimpan', err.message, 'error');
+    }
   };
 
-  // Toggle Status Siswa
-  const handleToggleStatus = (student) => {
-    const nextStatus = student.status === 'Aktif' ? 'Nonaktif' : 'Aktif';
-    updateStoredStudent(student.id, { status: nextStatus });
-    setStudents(getStoredStudents());
-    Swal.fire({
-      icon: 'info',
-      title: 'Status Diperbarui',
-      html: `Status <b>${student.name}</b> diubah menjadi <b>${nextStatus}</b>.`,
-      timer: 1400,
-      showConfirmButton: false
-    });
-  };
+  const handleDeleteStudent = (student) => Swal.fire({
+    title: 'Nonaktifkan siswa?',
+    text: 'Riwayat belajar dan pendaftaran kelas siswa tetap tersedia.',
+    icon: 'warning',
+    showCancelButton: true,
+    confirmButtonText: 'Nonaktifkan',
+    cancelButtonText: 'Batal'
+  }).then(async ({ isConfirmed }) => {
+    if (!isConfirmed) return;
+    try {
+      await moduleApi('lpk_intensif', 'post', { id: student.id, status: 'Nonaktif' });
+      await fetchStudentsFromDb();
+    } catch (err) {
+      Swal.fire('Status belum tersimpan', err.message, 'error');
+    }
+  });
 
   // Export to Excel
   const handleExportExcel = () => {
@@ -426,6 +453,13 @@ export default function LpkIntensif() {
               </div>
             </div>
           </div>
+
+          {loadError && (
+            <div role="alert" className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-2xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs text-rose-800">
+              <div><strong>Data server belum dapat dimuat.</strong><div className="mt-1 break-words">{loadError}</div></div>
+              <button type="button" onClick={fetchStudentsFromDb} className="shrink-0 rounded-xl bg-rose-600 px-3 py-2 font-bold text-white hover:bg-rose-700">Coba lagi</button>
+            </div>
+          )}
 
           {/* ========================================================================= */}
           {/* 2. SEARCH, FILTER & ACTION BAR (PERSIS GAMBAR)                             */}
@@ -856,6 +890,16 @@ export default function LpkIntensif() {
                                 <Eye className="w-4 h-4" />
                               </button>
 
+                              <button
+                                type="button"
+                                onClick={() => handleSetLmsPassword(s)}
+                                disabled={!s.email || !s.isOfficialStudent}
+                                className={`p-1.5 rounded-lg transition cursor-pointer disabled:cursor-not-allowed disabled:opacity-40 ${s.hasLmsPassword ? 'text-emerald-600 hover:bg-emerald-50' : 'text-amber-600 hover:bg-amber-50'}`}
+                                title={!s.email ? 'Email siswa belum tersedia' : !s.isOfficialStudent ? 'Akses LMS aktif setelah siswa terdaftar resmi' : s.hasLmsPassword ? 'Ubah password LMS siswa' : 'Buat akun dan atur password LMS siswa'}
+                              >
+                                <KeyRound className="w-4 h-4" />
+                              </button>
+
                               {/* Edit / Pencil */}
                               <button
                                 type="button"
@@ -882,8 +926,8 @@ export default function LpkIntensif() {
                                     `,
                                     showDenyButton: true,
                                     showCancelButton: true,
-                                    confirmButtonText: s.status === 'Aktif' ? 'Nonaktifkan' : 'Aktifkan',
-                                    confirmButtonColor: s.status === 'Aktif' ? '#f59e0b' : '#10b981',
+                                    confirmButtonText: s.status?.startsWith('Aktif') ? 'Nonaktifkan' : 'Aktifkan',
+                                    confirmButtonColor: s.status?.startsWith('Aktif') ? '#f59e0b' : '#10b981',
                                     denyButtonText: 'Hapus Siswa',
                                     denyButtonColor: '#ef4444',
                                     cancelButtonText: 'Tutup'
@@ -1072,19 +1116,11 @@ export default function LpkIntensif() {
                 {/* Kelas */}
                 <div>
                   <label className="block font-bold text-slate-700 mb-1">
-                    Kelas Belajar
+                    Kelas belajar
                   </label>
-                  <select
-                    value={formData.classRoom}
-                    onChange={(e) => setFormData(prev => ({ ...prev, classRoom: e.target.value }))}
-                    className="w-full p-2.5 bg-slate-50 border border-slate-200 rounded-xl focus:bg-white focus:border-blue-500 font-medium cursor-pointer"
-                  >
-                    <option value="N5">N5</option>
-                    <option value="N4">N4</option>
-                    <option value="N3">N3</option>
-                    <option value="N2">N2</option>
-                    <option value="N1">N1</option>
-                  </select>
+                  <p className="rounded-xl border border-slate-200 bg-slate-50 p-2.5 text-slate-700">
+                    {formMode === 'edit' ? (currentStudent?.classRoom || 'Belum masuk kelas') : 'Atur kelas setelah menyimpan profil.'}
+                  </p>
                 </div>
 
                 {/* Status */}
@@ -1106,7 +1142,7 @@ export default function LpkIntensif() {
                 {/* Email */}
                 <div>
                   <label className="block font-bold text-slate-700 mb-1">
-                    Email Siswa <span className="text-slate-400 font-normal text-[10px]">(Foto diambil otomatis dari email)</span>
+                    Email Siswa <span className="text-slate-400 font-normal text-[10px]">(Foto dari pendaftaran)</span>
                   </label>
                   <input
                     type="email"
@@ -1118,7 +1154,7 @@ export default function LpkIntensif() {
                   {/* Live Avatar Preview from Email */}
                   <div className="flex items-center gap-2.5 mt-2 p-2 bg-slate-50/80 rounded-xl border border-slate-200/80">
                     <img
-                      src={getAvatarFromEmail(formData.email, formData.name)}
+                      src={formData.avatar || getAvatarFromEmail(formData.email, formData.name)}
                       alt="Preview Foto Siswa"
                       onError={(e) => {
                         e.target.onerror = null;
@@ -1127,9 +1163,9 @@ export default function LpkIntensif() {
                       className="w-7 h-7 rounded-full object-cover border border-slate-200 shrink-0 shadow-2xs"
                     />
                     <span className="text-[10px] text-slate-500 leading-tight">
-                      {formData.email
-                        ? 'Foto profil otomatis tersinkron dari akun email siswa.'
-                        : 'Foto profil otomatis di-generate berdasarkan alamat email siswa.'}
+                      {formData.avatar
+                        ? 'Foto profil dari data pendaftaran siswa.'
+                        : 'Foto pendaftaran belum tersedia; avatar email atau inisial dipakai sebagai cadangan.'}
                     </span>
                   </div>
                 </div>
@@ -1156,26 +1192,12 @@ export default function LpkIntensif() {
                   <input
                     type="text"
                     value={formData.joinDate}
-                    onChange={(e) => setFormData(prev => ({ ...prev, joinDate: e.target.value }))}
-                    placeholder="10 Okt 2026"
+                    readOnly
+                    placeholder="Terisi saat profil disimpan"
                     className="w-full p-2.5 bg-slate-50 border border-slate-200 rounded-xl focus:bg-white focus:border-blue-500 font-medium"
                   />
                 </div>
 
-                {/* Gender */}
-                <div>
-                  <label className="block font-bold text-slate-700 mb-1">
-                    Jenis Kelamin
-                  </label>
-                  <select
-                    value={formData.gender}
-                    onChange={(e) => setFormData(prev => ({ ...prev, gender: e.target.value }))}
-                    className="w-full p-2.5 bg-slate-50 border border-slate-200 rounded-xl focus:bg-white focus:border-blue-500 font-medium cursor-pointer"
-                  >
-                    <option value="Laki-laki">Laki-laki</option>
-                    <option value="Perempuan">Perempuan</option>
-                  </select>
-                </div>
               </div>
 
               {/* Alamat Lengkap */}
@@ -1295,6 +1317,14 @@ export default function LpkIntensif() {
               <div className="pt-4 border-t border-slate-100 flex items-center justify-end gap-2">
                 <button
                   type="button"
+                  disabled={badgeBusy}
+                  onClick={() => handleStudentBadge(currentStudent)}
+                  className="px-4 py-2 rounded-xl bg-indigo-50 text-indigo-700 font-bold hover:bg-indigo-100 transition cursor-pointer disabled:opacity-50"
+                >
+                  <span className="inline-flex items-center gap-1.5"><QrCode className="h-4 w-4" /> {badgeBusy ? 'Memuat…' : 'Barcode Kartu'}</span>
+                </button>
+                <button
+                  type="button"
                   onClick={() => {
                     setIsDetailModalOpen(false);
                     handleOpenEdit(currentStudent);
@@ -1314,6 +1344,27 @@ export default function LpkIntensif() {
             </div>
 
           </div>
+        </div>
+      )}
+
+      {badgePreview && (
+        <div className="fixed inset-0 z-[70] flex items-center justify-center bg-slate-950/60 p-4">
+          <style>{`@media print { body * { visibility: hidden !important; } #lms-student-badge-print, #lms-student-badge-print * { visibility: visible !important; } #lms-student-badge-print { position: fixed !important; inset: 0 !important; display: flex !important; align-items: center !important; justify-content: center !important; background: white !important; } .lms-badge-no-print { display: none !important; } }`}</style>
+          <section id="lms-student-badge-print" className="w-full max-w-sm rounded-3xl bg-white p-6 text-center shadow-2xl">
+            <div className="lms-badge-no-print mb-5 flex items-start justify-between text-left">
+              <div><h2 className="text-lg font-black text-slate-900">Barcode Kartu Siswa</h2><p className="mt-1 text-xs text-slate-500">Barcode unik untuk absensi masuk dan pulang.</p></div>
+              <button type="button" onClick={() => setBadgePreview(null)} className="rounded-full p-2 text-slate-500 hover:bg-slate-100" aria-label="Tutup barcode"><X className="h-4 w-4" /></button>
+            </div>
+            <p className="text-base font-bold text-slate-900">{badgePreview.name}</p>
+            <p className="mb-4 text-xs text-slate-500">{badgePreview.nis}</p>
+            <div className="mx-auto w-fit rounded-2xl border border-slate-200 bg-white p-3"><QRCode value={badgePreview.token} size={210} /></div>
+            <p className="mt-3 break-all font-mono text-[9px] text-slate-500">{badgePreview.token}</p>
+            <div className="lms-badge-no-print mt-5 flex flex-wrap justify-center gap-2">
+              <button type="button" onClick={() => window.print()} className="rounded-xl bg-blue-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-blue-700">Cetak Barcode</button>
+              <button type="button" disabled={badgeBusy} onClick={() => handleStudentBadge({ id: badgePreview.student_id, name: badgePreview.name, studentId: badgePreview.nis }, true)} className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-2.5 text-sm font-semibold text-amber-800 disabled:opacity-50">{badgeBusy ? 'Memproses…' : 'Terbitkan Ulang'}</button>
+            </div>
+            <p className="lms-badge-no-print mt-3 text-[10px] leading-4 text-amber-700">Menerbitkan ulang akan menonaktifkan barcode lama pada kartu sebelumnya.</p>
+          </section>
         </div>
       )}
 

@@ -11,7 +11,7 @@ function ed_start(mysqli $db):array{
  $a=session_actor($db);if(!$a)ac_fail('Silakan login kembali.',401);if(!in_array($_SERVER['REQUEST_METHOD'],['GET','HEAD','OPTIONS'],true)&&(!($_SESSION['csrf_token']??'')||!hash_equals($_SESSION['csrf_token'],$_SERVER['HTTP_X_CSRF_TOKEN']??'')))ac_fail('Token sesi tidak valid. Muat ulang halaman.',403);session_write_close();return $a;
 }
 function ed_scope(array $a,string $s):void{if(!in_array($s,['','all','system','lms'],true))ac_fail('Scope employee tidak valid.');if(in_array($s,['system','lms'],true)){if(!ed_accounts($a,$s))ac_fail('Akses pengelolaan akun tidak diizinkan.',403);}elseif(!ed_hr($a))ac_fail('Akses data karyawan terbatas untuk HRD dan administrator.',403);}
-function ed_role_scope(string $r,string $s):bool{if($s==='lms')return in_array($r,['sensei','sensei_intensif','peserta_intensif','siswa'],true);if($s==='system')return in_array($r,['admin','super_admin','admin_lms','lms_admin','hr','hrd','hr_admin','manager','ga','finance','finance_admin','lpk','mitra_telu','director','direktur'],true);return !str_starts_with($r,'peserta_');}
+function ed_role_scope(string $r,string $s):bool{if($s==='lms')return in_array($r,['peserta_intensif','siswa'],true);if($s==='system')return in_array($r,['admin','super_admin','admin_lms','lms_admin','hr','hrd','hr_admin','manager','ga','finance','finance_admin','lpk','mitra_telu','director','direktur'],true);return !str_starts_with($r,'peserta_');}
 function ed_deletion_ready(mysqli $db):bool{return (bool)ac_one($db,"SHOW COLUMNS FROM users LIKE 'deleted_at'");}
 function ed_personal_scope(mysqli $db,array $a):void{
  if(ed_hr($a))return;

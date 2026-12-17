@@ -2,7 +2,13 @@ import axios from 'axios';
 export async function moduleApi(endpoint, method = 'get', body) {
   try {
     const [name,query] = endpoint.split('?');
-    const response = await axios({url:`/api/${name}.php${query?`?${query}`:''}`, method, data:body});
+    const config = { url:`/api/${name}.php${query?`?${query}`:''}`, method, data:body };
+    if (!['GET','HEAD','OPTIONS'].includes(String(method).toUpperCase())) {
+      const session = await axios.get('/api/session.php');
+      if (!session.data?.csrf_token) throw new Error(session.data?.message || 'Sesi login tidak valid.');
+      config.headers = { 'X-CSRF-Token': session.data.csrf_token };
+    }
+    const response = await axios(config);
     if (response.data?.status !== 'success' || response.data.data === undefined) throw new Error(response.data?.message || 'Respons server tidak valid.');
     return response.data.data;
   } catch (error) {

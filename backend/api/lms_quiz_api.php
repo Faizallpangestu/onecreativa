@@ -27,26 +27,23 @@ function qz_fail(string $message, int $code = 400, array $extra = []): void {
 
 $action = $_GET['action'] ?? $_POST['action'] ?? '';
 
-// Try parsing user from session / token if available, fallback gracefully
-$user = null;
-try {
-    if (function_exists('ed_start')) {
-        $user = ed_start($conn);
-    }
-} catch (Throwable $e) {
-    $user = [
-        'id' => 1,
-        'role' => 'admin_lms',
-        'nama_lengkap' => 'Administrator LMS'
-    ];
+$user = rs_start($conn);
+if (!rs_teacher($user)) qz_fail('Gunakan halaman Kuis atau Ujian Kompetensi akun Anda.',403);
+if (in_array($action,['upload_material','generate_quiz','update_question','publish_quiz','delete_quiz','toggle_quiz_access','submit_attempt'],true) && $_SERVER['REQUEST_METHOD'] !== 'POST') {
+    qz_fail('Metode tidak diizinkan.',405);
+}
+if ($action === 'submit_attempt') qz_fail('Kumpulkan jawaban melalui halaman evaluasi kelas.',410);
+
+function qz_class_scope(mysqli $db, array $actor, int $classId): array {
+    $class = ac_one($db,'SELECT c.id,c.name,c.level,c.status FROM lms_classes c WHERE c.id=? AND '.rs_class_filter($actor),[$classId]);
+    if (!$class) qz_fail('Kelas ini tidak tersedia untuk akun Anda.',403);
+    return $class;
 }
 
-if (!$user) {
-    $user = [
-        'id' => 1,
-        'role' => 'admin_lms',
-        'nama_lengkap' => 'Administrator LMS'
-    ];
+function qz_assessment_scope(mysqli $db, array $actor, int $quizId): void {
+    $quiz = ac_one($db,'SELECT class_id FROM lms_quizzes WHERE id=?',[$quizId]);
+    if (!$quiz || !$quiz['class_id']) qz_fail('Evaluasi tanpa kelas perlu diperiksa Admin LMS.',404);
+    qz_class_scope($db,$actor,(int)$quiz['class_id']);
 }
 
 // Helper to extract bab number from string like 'Bab 05', 'Bab 1', 'Bab 26'
@@ -68,7 +65,7 @@ if ($action === 'materials' || $action === 'list_materials') {
     $startMeeting = isset($_GET['start_meeting']) && is_numeric($_GET['start_meeting']) ? (int)$_GET['start_meeting'] : null;
     $endMeeting = isset($_GET['end_meeting']) && is_numeric($_GET['end_meeting']) ? (int)$_GET['end_meeting'] : null;
 
-    $sql = "SELECT m.*, c.name as class_name FROM lms_materials m LEFT JOIN lms_classes c ON c.id = m.class_id WHERE 1=1";
+    $sql = "SELECT m.*, c.name as class_name FROM lms_materials m JOIN lms_classes c ON c.id = m.class_id WHERE m.deleted_at IS NULL AND " . rs_class_filter($user);
     if ($classId) {
         $sql .= " AND m.class_id = $classId";
     }
@@ -107,7 +104,8 @@ if ($action === 'upload_material') {
     $title = trim($_POST['title'] ?? '');
     $chapterBab = trim($_POST['chapter_bab'] ?? 'Bab 05');
     $level = trim($_POST['level'] ?? 'N5');
-    $classId = isset($_POST['class_id']) ? (int)$_POST['class_id'] : 19;
+    $classId = ac_id($_POST['class_id'] ?? null,'Kelas');
+    qz_class_scope($conn,$user,$classId);
     $meetingId = isset($_POST['meeting_id']) ? (int)$_POST['meeting_id'] : 12;
 
     $fileName = 'Materi_' . str_replace(' ', '_', $chapterBab) . '.pdf';
@@ -213,14 +211,18 @@ if ($action === 'generate_quiz') {
     $endMeeting = isset($input['end_meeting']) ? max($startMeeting, (int)$input['end_meeting']) : 4;
     $materialIds = isset($input['material_ids']) && is_array($input['material_ids']) ? array_map('intval', $input['material_ids']) : [];
 
-    $classId = isset($input['class_id']) ? (int)$input['class_id'] : 19;
-    $className = trim($input['class_name'] ?? 'N5 Pagi');
-    $level = trim($input['level'] ?? 'N5');
+    $classId = ac_id($input['class_id'] ?? null,'Kelas');
+    $class = qz_class_scope($conn,$user,$classId);
+    if ($class['status'] === 'closed') qz_fail('Kelas sudah ditutup.',409);
+    $className = $class['name'];
+    $level = $class['level'] ?: 'N5';
+    $assessmentKind = ($input['kind'] ?? '') === 'ukom' ? 'ukom' : 'quiz';
+    $scheduledDate = empty($input['scheduled_date']) ? null : ac_date($input['scheduled_date']);
     $mode = trim($input['mode'] ?? 'daily');
     $totalQuestions = isset($input['total_questions']) ? max(5, min(50, (int)$input['total_questions'])) : 10;
     $difficulty = trim($input['difficulty'] ?? 'medium');
-    $duration = isset($input['duration_minutes']) ? (int)$input['duration_minutes'] : ($totalQuestions <= 10 ? 15 : 25);
-    $passingGrade = isset($input['passing_grade']) ? (int)$input['passing_grade'] : 75;
+    $duration = max(1,min(240,(int)($input['duration_minutes'] ?? 20)));
+    $passingGrade = max(0,min(100,(int)($input['passing_grade'] ?? 75)));
     $customTitle = trim($input['title'] ?? '');
 
     $composition = $input['composition'] ?? [
@@ -232,7 +234,8 @@ if ($action === 'generate_quiz') {
     ];
 
     // ── QUERY MATCHING MATERIALS FROM DATABASE ──
-    $matSql = "SELECT * FROM lms_materials WHERE 1=1";
+    $matSql = "SELECT * FROM lms_materials WHERE class_id=$classId AND is_visible=1 AND deleted_at IS NULL";
+    if ($selectionMode === 'specific_materials' && !$materialIds) qz_fail('Pilih materi kelas.');
     if ($selectionMode === 'range_bab') {
         $matSql .= " AND CAST(SUBSTRING_INDEX(chapter_bab, ' ', -1) AS UNSIGNED) BETWEEN $startBab AND $endBab";
     } elseif ($selectionMode === 'range_meeting') {
@@ -721,14 +724,17 @@ if ($action === 'generate_quiz') {
         $finalQuestions[] = $picked;
     }
 
+    if (!$selectedMaterials || !$finalQuestions) qz_fail('Belum ada materi terbit yang dapat dipakai untuk menyusun soal.');
+    $totalQuestions = count($finalQuestions);
+    $conn->begin_transaction();
     // Insert Quiz into lms_quizzes
     $firstMatId = !empty($selectedMaterials) ? (int)$selectedMaterials[0]['id'] : 1;
     $meetingRef = ($selectionMode === 'range_meeting') ? $startMeeting : (int)($selectedMaterials[0]['meeting_id'] ?? 1);
     $status = 'sensei_review';
 
-    $stmt = $conn->prepare("INSERT INTO lms_quizzes (class_id, class_name, material_id, meeting_id, title, bab, level, curriculum_source, quiz_type, total_questions, duration_minutes, status, scheduled_date, created_by) VALUES (?, ?, ?, ?, ?, ?, ?, 'Japan Foundation / Minna no Nihongo (Materi Sensei)', ?, ?, ?, ?, CURDATE(), ?)");
+    $stmt = $conn->prepare("INSERT INTO lms_quizzes (class_id, class_name, material_id, meeting_id, title, bab, level, curriculum_source, quiz_type, total_questions, duration_minutes, status, scheduled_date, created_by, assessment_kind, passing_score) VALUES (?, ?, ?, ?, ?, ?, ?, 'Japan Foundation / Minna no Nihongo (Materi Sensei)', ?, ?, ?, ?, ?, ?, ?, ?)");
     $uid = (int)$user['id'];
-    $stmt->bind_param("isisssssiisi", $classId, $className, $firstMatId, $meetingRef, $quizTitle, $babScopeName, $level, $mode, $totalQuestions, $duration, $status, $uid);
+    $stmt->bind_param("isiissssiissisi", $classId, $className, $firstMatId, $meetingRef, $quizTitle, $babScopeName, $level, $mode, $totalQuestions, $duration, $status, $scheduledDate, $uid, $assessmentKind, $passingGrade);
     $stmt->execute();
     $quizId = $conn->insert_id;
 
@@ -759,9 +765,10 @@ if ($action === 'generate_quiz') {
         $savedQuestions[] = $q;
     }
 
+    $conn->commit();
     qz_respond(201, [
         'status' => 'success',
-        'message' => "Quiz berhasil digenerate dari materi $babScopeName!",
+        'message' => "Draf soal berhasil disusun untuk $babScopeName.",
         'data' => [
             'quiz_id' => $quizId,
             'title' => $quizTitle,
@@ -789,6 +796,7 @@ if ($action === 'generate_quiz') {
 if ($action === 'quiz_detail') {
     $quizId = isset($_GET['id']) ? (int)$_GET['id'] : 0;
     if ($quizId <= 0) qz_fail('ID Quiz tidak valid.');
+    qz_assessment_scope($conn,$user,$quizId);
 
     $qRes = $conn->query("SELECT q.*, m.title as material_title, m.file_name as material_file FROM lms_quizzes q LEFT JOIN lms_materials m ON m.id = q.material_id WHERE q.id = $quizId LIMIT 1");
     $quiz = $qRes ? $qRes->fetch_assoc() : null;
@@ -824,6 +832,9 @@ if ($action === 'update_question') {
     $input = json_decode(file_get_contents('php://input'), true) ?? $_POST;
     $questionId = isset($input['question_id']) ? (int)$input['question_id'] : 0;
     if ($questionId <= 0) qz_fail('ID Soal tidak valid.');
+    $ownerQuiz = ac_one($conn,'SELECT i.quiz_id,q.status FROM lms_quiz_questions i JOIN lms_quizzes q ON q.id=i.quiz_id WHERE i.id=?',[$questionId]);
+    qz_assessment_scope($conn,$user,(int)($ownerQuiz['quiz_id'] ?? 0));
+    if ($ownerQuiz['status'] === 'published') qz_fail('Soal terbit dikunci agar hasil siswa tetap konsisten.',409);
 
     $questionText = trim($input['question'] ?? '');
     $correctKey = trim($input['correct_key'] ?? 'A');
@@ -832,12 +843,31 @@ if ($action === 'update_question') {
     $category = trim($input['category'] ?? 'Vocabulary');
     $options = isset($input['options']) ? json_encode($input['options'], JSON_UNESCAPED_UNICODE) : null;
     $passage = isset($input['passage']) ? trim($input['passage']) : null;
+    $audioUrl = trim($input['audio_url'] ?? '') ?: null;
+    if ($audioUrl !== null) {
+        $parsedAudio = filter_var($audioUrl,FILTER_VALIDATE_URL) ? parse_url($audioUrl) : false;
+        $localAudio = preg_match('~^(?:/api/lms_assessments\.php\?view=media&type=audio&file=|/(?:backend/)?uploads/quiz_audio/)audio_[a-f0-9]{32}\.(mp3|wav|ogg|m4a|aac|webm)$~i',$audioUrl);
+        if (!$localAudio && (!$parsedAudio || ($parsedAudio['scheme'] ?? '') !== 'https' || empty($parsedAudio['host']) || isset($parsedAudio['user']) || isset($parsedAudio['pass']))) qz_fail('Tautan audio harus menggunakan HTTPS.');
+    }
+    $imageUrl = trim($input['image_url'] ?? '') ?: null;
+    if ($imageUrl !== null) {
+        $parsedImage = filter_var($imageUrl,FILTER_VALIDATE_URL) ? parse_url($imageUrl) : false;
+        $localImage = preg_match('~^(?:/api/lms_assessments\.php\?view=media&type=image&file=|/(?:backend/)?uploads/quiz_images/)img_[a-f0-9]{32}\.(jpg|jpeg|png|webp|gif)$~i',$imageUrl);
+        if (!$localImage && (!$parsedImage || ($parsedImage['scheme'] ?? '') !== 'https' || empty($parsedImage['host']) || isset($parsedImage['user']) || isset($parsedImage['pass']))) qz_fail('Tautan gambar harus menggunakan HTTPS.');
+    }
 
-    $stmt = $conn->prepare("UPDATE lms_quiz_questions SET question = ?, correct_key = ?, explanation = ?, difficulty = ?, category = ?, options = COALESCE(?, options), passage = ? WHERE id = ?");
-    $stmt->bind_param("sssssssi", $questionText, $correctKey, $explanation, $difficulty, $category, $options, $passage, $questionId);
+    if (!ac_one($conn, "SELECT COLUMN_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='lms_quiz_questions' AND COLUMN_NAME='image_url'")) {
+        @$conn->query("ALTER TABLE lms_quiz_questions ADD COLUMN image_url VARCHAR(500) NULL");
+    }
+    if (!ac_one($conn, "SELECT COLUMN_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='lms_quiz_questions' AND COLUMN_NAME='audio_url'")) {
+        @$conn->query("ALTER TABLE lms_quiz_questions ADD COLUMN audio_url VARCHAR(500) NULL");
+    }
+
+    $stmt = $conn->prepare("UPDATE lms_quiz_questions SET question = ?, correct_key = ?, explanation = ?, difficulty = ?, category = ?, options = COALESCE(?, options), passage = ?, audio_url = ?, image_url = ? WHERE id = ?");
+    $stmt->bind_param("sssssssssi", $questionText, $correctKey, $explanation, $difficulty, $category, $options, $passage, $audioUrl, $imageUrl, $questionId);
     $stmt->execute();
 
-    qz_respond(200, ['status' => 'success', 'message' => 'Butir soal berhasil diperbarui!']);
+    qz_respond(200, ['status' => 'success', 'data' => ['id'=>$questionId], 'message' => 'Butir soal berhasil diperbarui!']);
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -847,6 +877,7 @@ if ($action === 'publish_quiz') {
     $input = json_decode(file_get_contents('php://input'), true) ?? $_POST;
     $quizId = isset($input['quiz_id']) ? (int)$input['quiz_id'] : 0;
     if ($quizId <= 0) qz_fail('ID Quiz tidak valid.');
+    qz_assessment_scope($conn,$user,$quizId);
 
     $now = date('Y-m-d H:i:s');
     $conn->query("UPDATE lms_quizzes SET status = 'published', published_at = '$now' WHERE id = $quizId");
@@ -869,6 +900,7 @@ if ($action === 'delete_quiz') {
     $input = json_decode(file_get_contents('php://input'), true) ?? $_POST;
     $quizId = isset($input['quiz_id']) ? (int)$input['quiz_id'] : (isset($_GET['quiz_id']) ? (int)$_GET['quiz_id'] : 0);
     if ($quizId <= 0) qz_fail('ID Quiz tidak valid.');
+    qz_assessment_scope($conn,$user,$quizId);
 
     $conn->query("DELETE FROM lms_quiz_answers WHERE attempt_id IN (SELECT id FROM lms_quiz_attempts WHERE quiz_id = $quizId)");
     $conn->query("DELETE FROM lms_quiz_attempts WHERE quiz_id = $quizId");
@@ -885,6 +917,7 @@ if ($action === 'toggle_quiz_access') {
     $input = json_decode(file_get_contents('php://input'), true) ?? $_POST;
     $quizId = isset($input['quiz_id']) ? (int)$input['quiz_id'] : 0;
     if ($quizId <= 0) qz_fail('ID Quiz tidak valid.');
+    qz_assessment_scope($conn,$user,$quizId);
 
     $curRes = $conn->query("SELECT status FROM lms_quizzes WHERE id = $quizId LIMIT 1");
     if (!$curRes || $curRes->num_rows === 0) qz_fail('Quiz tidak ditemukan.', 404);

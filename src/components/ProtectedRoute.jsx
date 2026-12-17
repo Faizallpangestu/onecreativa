@@ -59,6 +59,10 @@ export default function ProtectedRoute({ children, allowedRoles }) {
 
   const currentRole = normalizeRole(user.role_name);
 
+  if (Number(user.must_change_password) === 1 && location.pathname !== "/change-password") {
+    return <Navigate to="/change-password" replace state={{ from: location.pathname }} />;
+  }
+
   // Periksa apakah role diizinkan (jika array allowedRoles diberikan)
   if (allowedRoles && Array.isArray(allowedRoles) && allowedRoles.length > 0) {
     const canonical = role => ({hr_admin:'hr',finance_admin:'finance',super_admin:'admin'})[normalizeRole(role)] || normalizeRole(role);

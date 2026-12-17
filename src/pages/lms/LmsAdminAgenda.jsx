@@ -4,7 +4,7 @@ import AgendaEducationSchedule from '../../components/AgendaEducationSchedule';
 export default function LmsAdminAgenda() {
   return (
     <ModuleFrame
-      title="Agenda & Jadwal"
+      compact title="Agenda Program"
       description="Rencana Penjadwalan Program Intensif Pendidikan LPK Creativa."
     >
       <AgendaEducationSchedule />

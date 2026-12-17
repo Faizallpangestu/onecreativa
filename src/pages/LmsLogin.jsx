@@ -35,7 +35,6 @@ export default function LmsLogin() {
   const [showForgotModal, setShowForgotModal] = useState(false);
   const [showLangMenu, setShowLangMenu] = useState(false);
   const [selectedLang, setSelectedLang] = useState("Indonesia");
-  const [toastMessage, setToastMessage] = useState("");
 
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
@@ -79,7 +78,7 @@ export default function LmsLogin() {
     setError("");
 
     try {
-      const res = await axios.post("/api/login.php", { email, password });
+      const res = await axios.post("/api/lms_login.php", { email, password });
 
       if (res.data.status === "success") {
         if (rememberMe) {

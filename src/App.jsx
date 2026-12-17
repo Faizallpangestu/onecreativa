@@ -1,6 +1,6 @@
 import "./services/sessionHeaders";
 import { Suspense, lazy } from "react";
-import { BrowserRouter, Routes, Route, Navigate } from "react-router-dom";
+import { BrowserRouter, Routes, Route, Navigate, useLocation } from "react-router-dom";
 import ProtectedRoute from "./components/ProtectedRoute";
 import GlobalLoading from "./components/GlobalLoading";
 import ErrorBoundary from "./components/ErrorBoundary";
@@ -121,6 +121,7 @@ const LmsKalender = lazy(() => import("./pages/lms/LmsKalender"));
 const LmsAdminAgenda = lazy(() => import("./pages/lms/LmsAdminAgenda"));
 const LmsMateri = lazy(() => import("./pages/lms/LmsMateri"));
 const LmsTugas = lazy(() => import("./pages/lms/LmsTugas"));
+const LmsAssessmentResults = lazy(() => import("./pages/lms/LmsAssessmentResults"));
 const LmsQuiz = lazy(() => import("./pages/lms/LmsQuiz"));
 const LmsQuizGenerate = lazy(() => import("./pages/lms/LmsQuizGenerate"));
 const LmsQuizDaily = lazy(() => import("./pages/lms/LmsQuizDaily"));
@@ -138,19 +139,18 @@ const LmsKartuSiswa = lazy(() => import("./pages/lms/LmsKartuSiswa"));
 const LmsTagihan = lazy(() => import("./pages/lms/LmsTagihan"));
 const LmsUkom = lazy(() => import("./pages/lms/LmsUkom"));
 const LmsKonsultasi = lazy(() => import("./pages/lms/LmsKonsultasi"));
-const LmsTugasQuiz = lazy(() => import("./pages/lms/LmsTugasQuiz"));
 const LmsDiskusi = lazy(() => import("./pages/lms/LmsDiskusi"));
 const LmsKelasSaya = lazy(() => import("./pages/lms/LmsKelasSaya"));
 const LmsKotoba = lazy(() => import("./pages/lms/LmsKotoba"));
 const PresenceCode = lazy(() => import("./pages/lms/PresenceCode"));
 const AccountSettings = lazy(() => import("./pages/AccountSettings"));
+const ChangePassword = lazy(() => import("./pages/ChangePassword"));
 
 // LMS Re-Architecture v2 Components
 const LmsProgram = lazy(() => import("./pages/lms/LmsProgram"));
 const LmsBatch = lazy(() => import("./pages/lms/LmsBatch"));
 const LmsEnrollment = lazy(() => import("./pages/lms/LmsEnrollment"));
 const LmsCourses = lazy(() => import("./pages/lms/LmsCourses"));
-const LmsCanDo = lazy(() => import("./pages/lms/LmsCanDo"));
 const LmsLearningPath = lazy(() => import("./pages/lms/LmsLearningPath"));
 const LmsGradebook = lazy(() => import("./pages/lms/LmsGradebook"));
 const LmsSkillsHub = lazy(() => import("./pages/lms/LmsSkillsHub"));
@@ -188,7 +188,17 @@ const ApprovalPerpindahan = lazy(() => import("./pages/ga/ApprovalPerpindahan"))
 const Maintenance = lazy(() => import("./pages/ga/Maintenance"));
 
 const FINANCE_ROLES = ["finance", "finance_admin", "admin", "super_admin", "owner", "director", "direktur"];
+const LMS_ADMIN_ROLES = ["admin", "super_admin", "owner", "director", "direktur", "lpk", "admin_lms", "lms_admin", "akademik", "admin_akademik"];
+const LMS_SENSEI_ROLES = ["sensei", "sensei_intensif"];
+const LMS_REPORT_ROLES = [...LMS_ADMIN_ROLES, ...LMS_SENSEI_ROLES];
+const LMS_STUDENT_ROLES = ["peserta_intensif", "siswa"];
+const LMS_COMMUNICATION_ROLES = [...LMS_REPORT_ROLES, ...LMS_STUDENT_ROLES];
 const MITRA_ALLOWED_ROLES = [...FINANCE_ROLES, "mitra", "mitra_telu"];
+
+function LmsModulesRedirect() {
+  const { search } = useLocation();
+  return <Navigate to={{ pathname: "/lms/materi", search }} replace />;
+}
 
 function App(props) {
   const Router = props?.Router || BrowserRouter;
@@ -202,7 +212,7 @@ function App(props) {
               <Route
                 path="/dashboard-siswa-intensif"
                 element={
-                  <ProtectedRoute allowedRoles={["peserta_intensif", "siswa"]}>
+                  <ProtectedRoute allowedRoles={LMS_STUDENT_ROLES}>
                     <DashboardSiswaIntensif />
                   </ProtectedRoute>
                 }
@@ -215,6 +225,7 @@ function App(props) {
                   </ProtectedRoute>
                 }
               />
+              <Route path="/change-password" element={<ProtectedRoute><ChangePassword /></ProtectedRoute>} />
               {/* LMS Routes */}
               <Route path="/" element={<Navigate to="/login" />} />
               <Route path="/login" element={<Login />} />
@@ -296,7 +307,7 @@ function App(props) {
               <Route path="/lpk-alumni" element={<ProtectedRoute><LpkAlumni /></ProtectedRoute>} />
               <Route path="/lpk-intensif" element={<ProtectedRoute><LpkIntensif /></ProtectedRoute>} />
               <Route path="/lpk-magang" element={<ProtectedRoute><LpkMagang /></ProtectedRoute>} />
-              <Route path="/dashboard-creativa" element={<ProtectedRoute><DashboardCreativa /></ProtectedRoute>} />
+              <Route path="/dashboard-creativa" element={<ProtectedRoute allowedRoles={LMS_ADMIN_ROLES}><DashboardCreativa /></ProtectedRoute>} />
               <Route path="/dashboard-peserta-nenkin" element={<ProtectedRoute><DashboardPesertaNenkin /></ProtectedRoute>} />
               <Route path="/dashboard-peserta-intensif" element={<ProtectedRoute><DashboardPesertaIntensif /></ProtectedRoute>} />
               <Route path="/dashboard-peserta-matching" element={<ProtectedRoute><DashboardPesertaMatching /></ProtectedRoute>} />
@@ -310,10 +321,10 @@ function App(props) {
               <Route path="/lpk-tugas" element={<ProtectedRoute><LpkTugas /></ProtectedRoute>} />
               <Route path="/lpk-quiz" element={<ProtectedRoute><LpkQuiz /></ProtectedRoute>} />
               <Route path="/lpk-materi" element={<ProtectedRoute><LpkMateri /></ProtectedRoute>} />
-              <Route path="/dashboard-sensei" element={<ProtectedRoute><DashboardSensei /></ProtectedRoute>} />
+              <Route path="/dashboard-sensei" element={<ProtectedRoute allowedRoles={LMS_SENSEI_ROLES}><DashboardSensei /></ProtectedRoute>} />
               {/* Sensei Sub-Routes */}
               <Route path="/sensei/barcode" element={<ProtectedRoute><SenseiBarcode /></ProtectedRoute>} />
-              <Route path="/sensei/agenda" element={<ProtectedRoute><SenseiAgenda /></ProtectedRoute>} />
+              <Route path="/sensei/agenda" element={<ProtectedRoute allowedRoles={[...LMS_ADMIN_ROLES, ...LMS_SENSEI_ROLES]}><SenseiAgenda /></ProtectedRoute>} />
               <Route path="/sensei/materi" element={<ProtectedRoute><SenseiMateri /></ProtectedRoute>} />
               <Route path="/sensei/tugas" element={<ProtectedRoute><SenseiTugas /></ProtectedRoute>} />
               <Route path="/sensei/quiz" element={<ProtectedRoute><SenseiQuiz /></ProtectedRoute>} />
@@ -325,56 +336,57 @@ function App(props) {
               {/* LMS Routes */}
               <Route path="/lms/program" element={<ProtectedRoute><LmsProgram /></ProtectedRoute>} />
               <Route path="/lms/batch" element={<ProtectedRoute><LmsBatch /></ProtectedRoute>} />
-              <Route path="/lms/enrollment" element={<ProtectedRoute><LmsEnrollment /></ProtectedRoute>} />
+              <Route path="/lms/enrollment" element={<ProtectedRoute allowedRoles={LMS_ADMIN_ROLES}><LmsEnrollment /></ProtectedRoute>} />
               <Route path="/lms/courses" element={<ProtectedRoute><LmsCourses /></ProtectedRoute>} />
-              <Route path="/lms/modules" element={<ProtectedRoute><LmsCourses /></ProtectedRoute>} />
+              <Route path="/lms/modules" element={<ProtectedRoute><LmsModulesRedirect /></ProtectedRoute>} />
               <Route path="/lms/lessons" element={<ProtectedRoute><LmsCourses /></ProtectedRoute>} />
               <Route path="/lms/learning-path" element={<ProtectedRoute><LmsLearningPath /></ProtectedRoute>} />
-              <Route path="/lms/can-do" element={<ProtectedRoute><LmsCanDo /></ProtectedRoute>} />
-              <Route path="/lms/kompetensi-nilai" element={<ProtectedRoute><LmsCanDo /></ProtectedRoute>} />
-              <Route path="/lms/gradebook" element={<ProtectedRoute><LmsGradebook /></ProtectedRoute>} />
-              <Route path="/lms/activity-completion" element={<ProtectedRoute><LmsGradebook /></ProtectedRoute>} />
-              <Route path="/lms/course-completion" element={<ProtectedRoute><LmsGradebook /></ProtectedRoute>} />
-              <Route path="/lms/learning-progress" element={<ProtectedRoute><LmsAnalytics /></ProtectedRoute>} />
+              <Route path="/lms/can-do" element={<Navigate to="/lms/learning-path" replace />} />
+              <Route path="/lms/kompetensi-nilai" element={<Navigate to="/lms/learning-path" replace />} />
+              <Route path="/lms/gradebook" element={<ProtectedRoute allowedRoles={LMS_ADMIN_ROLES}><LmsGradebook /></ProtectedRoute>} />
+              <Route path="/lms/activity-completion" element={<ProtectedRoute allowedRoles={LMS_ADMIN_ROLES}><LmsGradebook /></ProtectedRoute>} />
+              <Route path="/lms/course-completion" element={<ProtectedRoute allowedRoles={LMS_ADMIN_ROLES}><LmsGradebook /></ProtectedRoute>} />
+              <Route path="/lms/learning-progress" element={<ProtectedRoute allowedRoles={LMS_REPORT_ROLES}><LmsAnalytics /></ProtectedRoute>} />
               <Route path="/lms/listening" element={<ProtectedRoute><LmsSkillsHub initialTab="listening" /></ProtectedRoute>} />
               <Route path="/lms/reading" element={<ProtectedRoute><LmsSkillsHub initialTab="reading" /></ProtectedRoute>} />
               <Route path="/lms/writing" element={<ProtectedRoute><LmsSkillsHub initialTab="writing" /></ProtectedRoute>} />
               <Route path="/lms/speaking" element={<ProtectedRoute><LmsSkillsHub initialTab="speaking" /></ProtectedRoute>} />
-              <Route path="/lms/analytics-siswa" element={<ProtectedRoute><LmsAnalytics /></ProtectedRoute>} />
-              <Route path="/lms/analytics-kelas" element={<ProtectedRoute><LmsAnalytics /></ProtectedRoute>} />
-              <Route path="/lms/analytics-kompetensi" element={<ProtectedRoute><LmsAnalytics /></ProtectedRoute>} />
-              <Route path="/lms/analytics-kaiwa" element={<ProtectedRoute><LmsAnalytics /></ProtectedRoute>} />
-              <Route path="/lms/laporan-akademik" element={<ProtectedRoute><LmsAnalytics /></ProtectedRoute>} />
-              <Route path="/lms/evaluasi-kaiwa" element={<ProtectedRoute><LmsAnalytics /></ProtectedRoute>} />
-              <Route path="/lms/siswa-notes" element={<ProtectedRoute><LmsAnalytics /></ProtectedRoute>} />
+              <Route path="/lms/analytics-siswa" element={<ProtectedRoute allowedRoles={LMS_REPORT_ROLES}><LmsAnalytics /></ProtectedRoute>} />
+              <Route path="/lms/analytics-kelas" element={<ProtectedRoute allowedRoles={LMS_REPORT_ROLES}><LmsAnalytics /></ProtectedRoute>} />
+              <Route path="/lms/analytics-kompetensi" element={<Navigate to="/lms/analytics-siswa" replace />} />
+              <Route path="/lms/analytics-kaiwa" element={<ProtectedRoute allowedRoles={LMS_REPORT_ROLES}><LmsAnalytics /></ProtectedRoute>} />
+              <Route path="/lms/laporan-akademik" element={<ProtectedRoute allowedRoles={LMS_REPORT_ROLES}><LmsAnalytics /></ProtectedRoute>} />
+              <Route path="/lms/evaluasi-kaiwa" element={<ProtectedRoute allowedRoles={LMS_REPORT_ROLES}><LmsAnalytics /></ProtectedRoute>} />
+              <Route path="/lms/siswa-notes" element={<ProtectedRoute allowedRoles={LMS_REPORT_ROLES}><LmsAnalytics /></ProtectedRoute>} />
               <Route path="/lms/settings" element={<ProtectedRoute><LmsSettings /></ProtectedRoute>} />
               <Route path="/lms/rubrik" element={<ProtectedRoute><LmsSettings /></ProtectedRoute>} />
               <Route path="/lms/ai-settings" element={<ProtectedRoute><LmsSettings /></ProtectedRoute>} />
               <Route path="/lms/audit-log" element={<ProtectedRoute><LmsSettings /></ProtectedRoute>} />
               <Route path="/lms/siswa" element={<ProtectedRoute><LpkIntensif /></ProtectedRoute>} />
               <Route path="/lms/kelas-saya" element={<ProtectedRoute><LmsKelasSaya /></ProtectedRoute>} />
-              <Route path="/lms/classes" element={<ProtectedRoute><LearningClasses /></ProtectedRoute>} />
-              <Route path="/lms/kelas" element={<ProtectedRoute><LearningClasses /></ProtectedRoute>} />
-              <Route path="/lms/sensei" element={<ProtectedRoute allowedRoles={["admin", "super_admin", "lpk", "admin_lms", "lms_admin"]}><LmsSensei /></ProtectedRoute>} />
+              <Route path="/lms/classes" element={<ProtectedRoute allowedRoles={[...LMS_ADMIN_ROLES, ...LMS_SENSEI_ROLES]}><LearningClasses /></ProtectedRoute>} />
+              <Route path="/lms/kelas" element={<ProtectedRoute allowedRoles={[...LMS_ADMIN_ROLES, ...LMS_SENSEI_ROLES]}><LearningClasses /></ProtectedRoute>} />
+              <Route path="/lms/sensei" element={<ProtectedRoute allowedRoles={LMS_ADMIN_ROLES}><LmsSensei /></ProtectedRoute>} />
               <Route path="/finance/student-billing" element={<ProtectedRoute allowedRoles={["finance", "finance_admin", "admin", "super_admin"]}><StudentBillingAdmin /></ProtectedRoute>} />
-              <Route path="/lms/dashboard" element={<ProtectedRoute><LmsDashboard /></ProtectedRoute>} />
+              <Route path="/lms/dashboard" element={<ProtectedRoute allowedRoles={LMS_ADMIN_ROLES}><LmsDashboard /></ProtectedRoute>} />
               <Route path="/lms/profil" element={<ProtectedRoute><LmsProfil /></ProtectedRoute>} />
               <Route path="/lms/kartu-siswa" element={<ProtectedRoute><LmsKartuSiswa /></ProtectedRoute>} />
               <Route path="/lms/tagihan" element={<ProtectedRoute><LmsTagihan /></ProtectedRoute>} />
               <Route path="/lms/ukom" element={<ProtectedRoute><LmsUkom /></ProtectedRoute>} />
               <Route path="/lms/konsultasi" element={<ProtectedRoute><LmsKonsultasi /></ProtectedRoute>} />
-              <Route path="/lms/diskusi" element={<ProtectedRoute><LmsDiskusi /></ProtectedRoute>} />
+              <Route path="/lms/diskusi" element={<ProtectedRoute allowedRoles={LMS_COMMUNICATION_ROLES}><LmsDiskusi /></ProtectedRoute>} />
               <Route path="/lms/kotoba" element={<ProtectedRoute><LmsKotoba /></ProtectedRoute>} />
               <Route path="/lms/kalender" element={<ProtectedRoute><LmsKalender /></ProtectedRoute>} />
-              <Route path="/lms/agenda" element={<ProtectedRoute><LmsAdminAgenda /></ProtectedRoute>} />
+              <Route path="/lms/agenda" element={<ProtectedRoute allowedRoles={LMS_ADMIN_ROLES}><LmsAdminAgenda /></ProtectedRoute>} />
               <Route path="/lms/materi" element={<ProtectedRoute><LmsMateri /></ProtectedRoute>} />
-              <Route path="/lms/tugas-quiz" element={<ProtectedRoute><LmsTugasQuiz /></ProtectedRoute>} />
-              <Route path="/lms/tugas" element={<ProtectedRoute><LmsTugas /></ProtectedRoute>} />
+              <Route path="/lms/tugas-quiz" element={<Navigate to="/lms/tugas" replace />} />
+              <Route path="/lms/tugas" element={<ProtectedRoute><SenseiTugas /></ProtectedRoute>} />
+              <Route path="/lms/tugas/rekap" element={<ProtectedRoute allowedRoles={LMS_ADMIN_ROLES}><LmsTugas /></ProtectedRoute>} />
               <Route path="/lms/quiz" element={<ProtectedRoute><LmsQuiz /></ProtectedRoute>} />
               <Route path="/lms/quiz/generate" element={<ProtectedRoute><LmsQuizGenerate /></ProtectedRoute>} />
               <Route path="/lms/quiz/daily" element={<ProtectedRoute><LmsQuizDaily /></ProtectedRoute>} />
               <Route path="/lms/quiz/question-bank" element={<Navigate to="/lms/quiz/generate" replace />} />
-              <Route path="/lms/nilai" element={<ProtectedRoute><LmsNilai /></ProtectedRoute>} />
+              <Route path="/lms/nilai" element={<ProtectedRoute><LmsAssessmentResults /></ProtectedRoute>} />
               <Route path="/lms/nilai-siswa" element={<ProtectedRoute><LmsNilai /></ProtectedRoute>} />
               <Route path="/lms/belajar-mandiri" element={<ProtectedRoute><LmsBelajar /></ProtectedRoute>} />
               <Route path="/lms/absensi" element={<ProtectedRoute><LmsAbsensi /></ProtectedRoute>} />
@@ -382,9 +394,9 @@ function App(props) {
               <Route path="/lms/latihan-kaiwa" element={<ProtectedRoute><LmsLatihanKaiwa /></ProtectedRoute>} />
               <Route path="/lms/kaiwa" element={<ProtectedRoute><LmsLatihanKaiwa /></ProtectedRoute>} />
               <Route path="/lms/kaiwa-ai" element={<ProtectedRoute><LmsLatihanKaiwa /></ProtectedRoute>} />
-              <Route path="/lms/instructor" element={<ProtectedRoute allowedRoles={["admin", "super_admin", "admin_lms", "lms_admin", "akademik", "admin_akademik", "lpk", "sensei", "sensei_intensif"]}><LmsInstructor /></ProtectedRoute>} />
+              <Route path="/lms/instructor" element={<ProtectedRoute allowedRoles={[...LMS_ADMIN_ROLES, ...LMS_SENSEI_ROLES]}><LmsInstructor /></ProtectedRoute>} />
               <Route path="/lms/presence-code" element={<ProtectedRoute><PresenceCode /></ProtectedRoute>} />
-              <Route path="/lms/pengumuman" element={<ProtectedRoute><LmsPengumuman /></ProtectedRoute>} />
+              <Route path="/lms/pengumuman" element={<ProtectedRoute allowedRoles={LMS_COMMUNICATION_ROLES}><LmsPengumuman /></ProtectedRoute>} />
               <Route path="/lms/kalender-n5" element={<ProtectedRoute allowedRoles={["admin", "super_admin", "admin_lms", "lms_admin", "akademik", "admin_akademik", "lpk", "sensei", "sensei_intensif", "peserta_intensif", "siswa"]}><LmsCalendar level="N5" /></ProtectedRoute>} />
               <Route path="/lms/kalender-n4" element={<ProtectedRoute allowedRoles={["admin", "super_admin", "admin_lms", "lms_admin", "akademik", "admin_akademik", "lpk", "sensei", "sensei_intensif", "peserta_intensif", "siswa"]}><LmsCalendar level="N4" /></ProtectedRoute>} />
             </Routes>

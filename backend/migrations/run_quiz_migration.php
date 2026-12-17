@@ -68,6 +68,7 @@ $sql3 = "CREATE TABLE IF NOT EXISTS `lms_quiz_questions` (
   `category_label` varchar(100) DEFAULT '🔤 Vocabulary',
   `difficulty` enum('easy','medium','hard') NOT NULL DEFAULT 'medium',
   `passage` text DEFAULT NULL,
+  `audio_url` varchar(500) DEFAULT NULL,
   `question` text NOT NULL,
   `word_jp` varchar(255) DEFAULT NULL,
   `furigana` varchar(255) DEFAULT NULL,
@@ -85,6 +86,7 @@ $sql3 = "CREATE TABLE IF NOT EXISTS `lms_quiz_questions` (
   KEY `idx_qq_cat` (`category`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;";
 $conn->query($sql3) or die("Error sql3: " . $conn->error);
+$conn->query("ALTER TABLE `lms_quiz_questions` ADD COLUMN IF NOT EXISTS `audio_url` varchar(500) DEFAULT NULL AFTER `passage`") or die("Error audio column: " . $conn->error);
 echo "✅ Table lms_quiz_questions ready." . PHP_EOL;
 
 // 4. Table lms_quiz_attempts

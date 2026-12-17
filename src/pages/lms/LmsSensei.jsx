@@ -1,9 +1,10 @@
+import { lmsFetch as fetch } from '../../utils/lmsFetch';
 import { useState, useEffect } from "react";
+import { Link } from "react-router-dom";
 import Layout from "../../components/Layout";
 import {
   Users,
   GraduationCap,
-  Plus,
   Search,
   Award,
   Sparkles,
@@ -14,11 +15,10 @@ import {
   Star,
   Clock,
   School,
-  Edit3,
   Edit2,
-  Trash2,
   Filter,
-  Globe2
+  Globe2,
+  KeyRound
 } from "lucide-react";
 import Swal from "sweetalert2";
 
@@ -48,160 +48,16 @@ export default function LmsSensei() {
     }
   };
 
-  const handleAddSensei = () => {
-    Swal.fire({
-      title: "Tambah Data Sensei Baru",
-      html: `
-        <div style="text-align: left; font-size: 13px; display: flex; flex-direction: column; gap: 8px;">
-          <label style="font-weight: bold; margin-bottom: 2px;">NIP / ID Sensei</label>
-          <input id="swal-nip" class="swal2-input" style="margin: 0; width: 100%;" placeholder="Contoh: SN-2026-005" value="SN-2026-00${senseiList.length + 1}" />
-          
-          <label style="font-weight: bold; margin-top: 6px; margin-bottom: 2px;">Nama Lengkap (Romaji)</label>
-          <input id="swal-name-romaji" class="swal2-input" style="margin: 0; width: 100%;" placeholder="Contoh: Honda Kenichi, M.Ed." />
-          
-          <label style="font-weight: bold; margin-top: 6px; margin-bottom: 2px;">Nama Kanji / Katakana (Opsional)</label>
-          <input id="swal-name-kanji" class="swal2-input" style="margin: 0; width: 100%;" placeholder="Contoh: 本田 健一" />
-          
-          <div style="display: flex; gap: 10px; margin-top: 6px;">
-            <div style="flex: 1;">
-              <label style="font-weight: bold; margin-bottom: 2px; display: block;">Tipe Pengajar</label>
-              <select id="swal-teacher-type" class="swal2-input" style="margin: 0; width: 100%;">
-                <option value="local">Sensei Lokal (WNI)</option>
-                <option value="native">Native Speaker (Jepang)</option>
-              </select>
-            </div>
-            <div style="flex: 1;">
-              <label style="font-weight: bold; margin-bottom: 2px; display: block;">Sertifikasi</label>
-              <select id="swal-jlpt-cert" class="swal2-input" style="margin: 0; width: 100%;">
-                <option value="JLPT N1">JLPT N1</option>
-                <option value="JLPT N2">JLPT N2</option>
-                <option value="Native">Native Speaker</option>
-                <option value="JF Standard">JF Standard Certified</option>
-              </select>
-            </div>
-          </div>
-          
-          <label style="font-weight: bold; margin-top: 6px; margin-bottom: 2px;">Spesialisasi Kurikulum</label>
-          <input id="swal-spec" class="swal2-input" style="margin: 0; width: 100%;" placeholder="Contoh: Kaiwa, Tokutei Ginou SSW, Kaigo" />
-          
-          <label style="font-weight: bold; margin-top: 6px; margin-bottom: 2px;">Rombel / Kelas yang Diampu</label>
-          <input id="swal-classes" class="swal2-input" style="margin: 0; width: 100%;" placeholder="Contoh: Kelas Sakura A (N5)" />
-          
-          <div style="display: flex; gap: 10px; margin-top: 6px;">
-            <div style="flex: 1;">
-              <label style="font-weight: bold; margin-bottom: 2px; display: block;">Email Login LMS</label>
-              <input type="email" id="swal-email" class="swal2-input" style="margin: 0; width: 100%;" placeholder="sensei@creativa.ac.id" />
-            </div>
-            <div style="flex: 1;">
-              <label style="font-weight: bold; margin-bottom: 2px; display: block;">Nomor Telepon/WA</label>
-              <input id="swal-phone" class="swal2-input" style="margin: 0; width: 100%;" placeholder="0812xxxx" />
-            </div>
-          </div>
-
-          <label style="font-weight: bold; margin-top: 6px; margin-bottom: 2px;">Foto Profil Sensei</label>
-          <div style="display: flex; align-items: center; gap: 12px; background: #f8fafc; padding: 10px; border-radius: 12px; border: 1px dashed #cbd5e1;">
-            <img id="swal-preview-img" src="https://ui-avatars.com/api/?name=Sensei&background=0284c7&color=fff&bold=true" style="width: 50px; height: 50px; border-radius: 12px; object-fit: cover; border: 1px solid #e2e8f0;" />
-            <div style="flex: 1;">
-              <input type="file" id="swal-photo-file" accept="image/*" style="font-size: 11px; width: 100%; cursor: pointer;" />
-              <input type="text" id="swal-photo-url" class="swal2-input" style="margin: 4px 0 0 0; width: 100%; height: 28px; font-size: 11px; padding: 4px 8px;" placeholder="Atau masukkan URL foto profil (opsional)..." />
-            </div>
-          </div>
-        </div>
-      `,
-      didOpen: () => {
-        const fileInput = document.getElementById("swal-photo-file");
-        const previewImg = document.getElementById("swal-preview-img");
-        const urlInput = document.getElementById("swal-photo-url");
-        if (fileInput) {
-          fileInput.addEventListener("change", (e) => {
-            const file = e.target.files[0];
-            if (file) {
-              const reader = new FileReader();
-              reader.onload = (event) => {
-                if (previewImg) previewImg.src = event.target.result;
-              };
-              reader.readAsDataURL(file);
-            }
-          });
-        }
-        if (urlInput) {
-          urlInput.addEventListener("input", (e) => {
-            if (e.target.value.trim() && previewImg) {
-              previewImg.src = e.target.value.trim();
-            }
-          });
-        }
-      },
-      showCancelButton: true,
-      confirmButtonText: "Simpan Sensei",
-      cancelButtonText: "Batal",
-      confirmButtonColor: "#2563eb",
-      preConfirm: () => {
-        const nip = document.getElementById("swal-nip").value.trim();
-        const name_romaji = document.getElementById("swal-name-romaji").value.trim();
-        const name_kanji = document.getElementById("swal-name-kanji").value.trim();
-        const teacher_type = document.getElementById("swal-teacher-type").value;
-        const jlpt_cert = document.getElementById("swal-jlpt-cert").value;
-        const specialization = document.getElementById("swal-spec").value.trim();
-        const assigned_classes = document.getElementById("swal-classes").value.trim();
-        const email = document.getElementById("swal-email").value.trim();
-        const phone = document.getElementById("swal-phone").value.trim();
-        const photoUrl = document.getElementById("swal-photo-url")?.value.trim() || "";
-        const previewImg = document.getElementById("swal-preview-img");
-        const photo = (previewImg && previewImg.src && !previewImg.src.includes("ui-avatars.com")) ? previewImg.src : (photoUrl || null);
-
-        if (!name_romaji || !email) {
-          Swal.showValidationMessage("Nama Lengkap dan Email wajib diisi!");
-          return false;
-        }
-
-        return {
-          nip,
-          name_romaji,
-          name_kanji,
-          teacher_type,
-          jlpt_cert,
-          specialization,
-          assigned_classes,
-          email,
-          phone,
-          photo,
-          status: "active"
-        };
-      }
-    }).then(async (result) => {
-      if (result.isConfirmed) {
-        try {
-          const res = await fetch("/api/lms_academic.php?action=save_sensei", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify(result.value)
-          });
-          const json = await res.json();
-          if (json.status === "success") {
-            Swal.fire("Berhasil", "Data Sensei baru berhasil ditambahkan!", "success");
-            fetchSensei();
-          } else {
-            Swal.fire("Gagal", json.message || "Terjadi kesalahan", "error");
-          }
-        } catch (e) {
-          Swal.fire("Error", "Gagal menyimpan data ke server", "error");
-        }
-      }
-    });
-  };
-
   const handleEditSensei = (sensei) => {
-    const existingPhoto = sensei.photo || `https://ui-avatars.com/api/?name=${encodeURIComponent(sensei.name_romaji || 'Sensei')}&background=${sensei.teacher_type === 'native' ? 'dc2626' : '0284c7'}&color=fff&bold=true`;
     Swal.fire({
       title: "Edit Data Sensei",
       html: `
         <div style="text-align: left; font-size: 13px; display: flex; flex-direction: column; gap: 8px;">
           <label style="font-weight: bold; margin-bottom: 2px;">NIP / ID Sensei</label>
-          <input id="swal-edit-nip" class="swal2-input" style="margin: 0; width: 100%;" value="${sensei.nip || ''}" />
+          <input disabled id="swal-edit-nip" class="swal2-input" style="margin: 0; width: 100%; background:#f1f5f9;" value="${sensei.nip || ''}" />
           
           <label style="font-weight: bold; margin-top: 6px; margin-bottom: 2px;">Nama Lengkap (Romaji)</label>
-          <input id="swal-edit-name-romaji" class="swal2-input" style="margin: 0; width: 100%;" value="${sensei.name_romaji || ''}" />
+          <input disabled id="swal-edit-name-romaji" class="swal2-input" style="margin: 0; width: 100%; background:#f1f5f9;" value="${sensei.name_romaji || ''}" />
           
           <label style="font-weight: bold; margin-top: 6px; margin-bottom: 2px;">Nama Kanji / Katakana (Opsional)</label>
           <input id="swal-edit-name-kanji" class="swal2-input" style="margin: 0; width: 100%;" value="${sensei.name_kanji || ''}" />
@@ -228,94 +84,38 @@ export default function LmsSensei() {
           <label style="font-weight: bold; margin-top: 6px; margin-bottom: 2px;">Spesialisasi Kurikulum</label>
           <input id="swal-edit-spec" class="swal2-input" style="margin: 0; width: 100%;" value="${sensei.specialization || ''}" />
           
-          <label style="font-weight: bold; margin-top: 6px; margin-bottom: 2px;">Rombel / Kelas yang Diampu</label>
-          <input id="swal-edit-classes" class="swal2-input" style="margin: 0; width: 100%;" value="${sensei.assigned_classes || ''}" />
+          <p style="margin-top:6px;color:#64748b;font-size:11px;">Penugasan kelas dikelola melalui menu Kelas & Rombel.</p>
           
           <div style="display: flex; gap: 10px; margin-top: 6px;">
             <div style="flex: 1;">
               <label style="font-weight: bold; margin-bottom: 2px; display: block;">Email Login LMS</label>
-              <input type="email" id="swal-edit-email" class="swal2-input" style="margin: 0; width: 100%;" value="${sensei.email || ''}" />
+              <input disabled type="email" id="swal-edit-email" class="swal2-input" style="margin: 0; width: 100%; background:#f1f5f9;" value="${sensei.email || ''}" />
             </div>
             <div style="flex: 1;">
               <label style="font-weight: bold; margin-bottom: 2px; display: block;">Nomor Telepon/WA</label>
-              <input id="swal-edit-phone" class="swal2-input" style="margin: 0; width: 100%;" value="${sensei.phone || ''}" />
+              <input disabled id="swal-edit-phone" class="swal2-input" style="margin: 0; width: 100%; background:#f1f5f9;" value="${sensei.phone || ''}" />
             </div>
           </div>
 
-          <label style="font-weight: bold; margin-top: 6px; margin-bottom: 2px;">Foto Profil Sensei</label>
-          <div style="display: flex; align-items: center; gap: 12px; background: #f8fafc; padding: 10px; border-radius: 12px; border: 1px dashed #cbd5e1;">
-            <img id="swal-edit-preview-img" src="${existingPhoto}" style="width: 50px; height: 50px; border-radius: 12px; object-fit: cover; border: 1px solid #e2e8f0;" />
-            <div style="flex: 1;">
-              <input type="file" id="swal-edit-photo-file" accept="image/*" style="font-size: 11px; width: 100%; cursor: pointer;" />
-              <input type="text" id="swal-edit-photo-url" class="swal2-input" style="margin: 4px 0 0 0; width: 100%; height: 28px; font-size: 11px; padding: 4px 8px;" placeholder="Atau tempel URL foto profil baru..." value="${sensei.photo && !sensei.photo.startsWith('data:') ? sensei.photo : ''}" />
-            </div>
-          </div>
+          <p style="margin-top:6px;color:#64748b;font-size:11px;">Nama, email, telepon, jabatan, dan foto mengikuti data Manajemen Karyawan.</p>
         </div>
       `,
-      didOpen: () => {
-        const fileInput = document.getElementById("swal-edit-photo-file");
-        const previewImg = document.getElementById("swal-edit-preview-img");
-        const urlInput = document.getElementById("swal-edit-photo-url");
-        if (fileInput) {
-          fileInput.addEventListener("change", (e) => {
-            const file = e.target.files[0];
-            if (file) {
-              const reader = new FileReader();
-              reader.onload = (event) => {
-                if (previewImg) previewImg.src = event.target.result;
-              };
-              reader.readAsDataURL(file);
-            }
-          });
-        }
-        if (urlInput) {
-          urlInput.addEventListener("input", (e) => {
-            if (e.target.value.trim() && previewImg) {
-              previewImg.src = e.target.value.trim();
-            }
-          });
-        }
-      },
       showCancelButton: true,
       confirmButtonText: "Simpan Perubahan",
       cancelButtonText: "Batal",
       confirmButtonColor: "#2563eb",
       preConfirm: () => {
-        const nip = document.getElementById("swal-edit-nip").value.trim();
-        const name_romaji = document.getElementById("swal-edit-name-romaji").value.trim();
         const name_kanji = document.getElementById("swal-edit-name-kanji").value.trim();
         const teacher_type = document.getElementById("swal-edit-teacher-type").value;
         const jlpt_cert = document.getElementById("swal-edit-jlpt-cert").value;
         const specialization = document.getElementById("swal-edit-spec").value.trim();
-        const assigned_classes = document.getElementById("swal-edit-classes").value.trim();
-        const email = document.getElementById("swal-edit-email").value.trim();
-        const phone = document.getElementById("swal-edit-phone").value.trim();
-        const photoUrl = document.getElementById("swal-edit-photo-url")?.value.trim() || "";
-        const previewImg = document.getElementById("swal-edit-preview-img");
-        let photo = sensei.photo || null;
-        if (previewImg && previewImg.src && previewImg.src.startsWith("data:")) {
-          photo = previewImg.src;
-        } else if (photoUrl) {
-          photo = photoUrl;
-        }
-
-        if (!name_romaji || !email) {
-          Swal.showValidationMessage("Nama Lengkap dan Email wajib diisi!");
-          return false;
-        }
-
         return {
-          id: sensei.id,
-          nip,
-          name_romaji,
+          id: sensei.profile_id || 0,
+          user_id: sensei.user_id,
           name_kanji,
           teacher_type,
           jlpt_cert,
           specialization,
-          assigned_classes,
-          email,
-          phone,
-          photo,
           status: sensei.status || "active"
         };
       }
@@ -334,42 +134,78 @@ export default function LmsSensei() {
           } else {
             Swal.fire("Gagal", json.message || "Terjadi kesalahan", "error");
           }
-        } catch (e) {
+        } catch {
           Swal.fire("Error", "Gagal menyimpan data ke server", "error");
         }
       }
     });
   };
 
-  const handleDeleteSensei = (sensei) => {
-    Swal.fire({
-      title: "Hapus Data Sensei?",
-      text: `Apakah Anda yakin ingin menghapus data "${sensei.name_romaji}"?`,
-      icon: "warning",
+  const handleSetSenseiPassword = async (sensei) => {
+    const result = await Swal.fire({
+      icon: "info",
+      title: "Atur sandi login LMS",
+      html: `<p style="margin-bottom:12px">Sandi ini dipakai di portal LMS untuk akun ${sensei.email}. Sandi karyawan tidak berubah.</p><input id="sensei-lms-password" type="password" autocomplete="new-password" class="swal2-input" placeholder="Sandi LMS baru"><input id="sensei-lms-password-confirm" type="password" autocomplete="new-password" class="swal2-input" placeholder="Ulangi sandi LMS baru"><small>Minimal 12 karakter, memuat huruf dan angka.</small>`,
       showCancelButton: true,
-      confirmButtonText: "Ya, Hapus",
+      confirmButtonText: "Simpan sandi LMS",
       cancelButtonText: "Batal",
-      confirmButtonColor: "#dc2626"
-    }).then(async (res) => {
-      if (res.isConfirmed) {
-        try {
-          const resp = await fetch("/api/lms_academic.php?action=delete_sensei", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ id: sensei.id })
-          });
-          const json = await resp.json();
-          if (json.status === "success") {
-            Swal.fire("Dihapus", "Data Sensei berhasil dihapus.", "success");
-            fetchSensei();
-          } else {
-            Swal.fire("Gagal", json.message || "Gagal menghapus data", "error");
-          }
-        } catch (e) {
-          Swal.fire("Error", "Gagal menghubungi server", "error");
+      preConfirm: () => {
+        const password = document.getElementById("sensei-lms-password")?.value || "";
+        const confirmation = document.getElementById("sensei-lms-password-confirm")?.value || "";
+        if (password.length < 12 || password.length > 72 || !/[A-Za-z]/.test(password) || !/[0-9]/.test(password)) {
+          Swal.showValidationMessage("Sandi harus 12–72 karakter dan memuat huruf serta angka.");
+          return false;
         }
+        if (password !== confirmation) {
+          Swal.showValidationMessage("Ulangan sandi tidak sama.");
+          return false;
+        }
+        return password;
       }
     });
+    if (!result.isConfirmed) return;
+    try {
+      const response = await fetch("/api/lms_academic.php?action=set_sensei_password", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ user_id: sensei.user_id, password: result.value })
+      });
+      const json = await response.json();
+      if (!response.ok || json.status !== "success") throw new Error(json.message || "Sandi LMS tidak dapat disimpan.");
+      await Swal.fire("Tersimpan", "Sandi permanen LMS berhasil diatur. Sandi karyawan tidak berubah.", "success");
+      fetchSensei();
+    } catch (error) {
+      Swal.fire("Gagal", error.message || "Terjadi kesalahan saat menyimpan sandi LMS.", "error");
+    }
+  };
+
+  const handleSenseiAccess = async (sensei) => {
+    const isActive = Number(sensei.lms_access_active) === 1;
+    const nextStatus = isActive ? 0 : 1;
+    const confirm = await Swal.fire({
+      icon: isActive ? "warning" : "question",
+      title: isActive ? "Nonaktifkan akses LMS?" : "Aktifkan akses LMS?",
+      text: isActive
+        ? `Akun ${sensei.name_romaji} tidak dapat login ke LMS. Akses karyawannya tetap aktif.`
+        : `Akun ${sensei.name_romaji} dapat login ke LMS menggunakan sandi LMS yang sudah diatur.`,
+      showCancelButton: true,
+      confirmButtonText: isActive ? "Nonaktifkan LMS" : "Aktifkan LMS",
+      cancelButtonText: "Batal"
+    });
+    if (!confirm.isConfirmed) return;
+    try {
+      const response = await fetch("/api/lms_academic.php?action=set_sensei_access", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ user_id: sensei.user_id, is_active: nextStatus })
+      });
+      const json = await response.json();
+      if (!response.ok || json.status !== "success") throw new Error(json.message || "Status akses LMS tidak dapat diubah.");
+      await Swal.fire("Tersimpan", json.message, "success");
+      fetchSensei();
+    } catch (error) {
+      Swal.fire("Gagal", error.message || "Terjadi kesalahan saat mengubah akses LMS.", "error");
+    }
   };
 
   const filteredSensei = senseiList.filter((s) => {
@@ -414,7 +250,7 @@ export default function LmsSensei() {
               Data Sensei (Pengajar)
             </h1>
             <p className="text-xs md:text-sm text-slate-200/90 leading-relaxed font-normal">
-              Kelola profil master sensei dan instruktur bahasa Jepang LPK Creativa (Native Speaker & Pengajar Lokal WNI), sertifikasi JLPT/JF Standard, rombongan belajar yang diampu, serta spesialisasi bidang kerja (Kaigo, SSW, Manufaktur).
+              Data nama, email, jabatan, kontak, dan foto ditarik otomatis dari Manajemen Karyawan untuk akun ber-role Sensei. Sandi LMS diatur terpisah dari sandi karyawan.
             </p>
           </div>
 
@@ -461,6 +297,9 @@ export default function LmsSensei() {
         </div>
 
         {/* ACTION & FILTERS */}
+        <div className="rounded-2xl border border-blue-100 bg-blue-50/70 px-4 py-3 text-xs leading-5 text-blue-900">
+          <strong>Profil karyawan:</strong> nama, email, jabatan, telepon, dan foto diubah atau dinonaktifkan melalui Manajemen Karyawan oleh HR/Admin. <strong>Di sini:</strong> Edit Akademik untuk data pengajar LMS dan Sandi untuk akses LMS Sensei.
+        </div>
         <div className="flex flex-col sm:flex-row items-center justify-between gap-4">
           <div className="flex flex-wrap items-center gap-3 w-full sm:w-auto">
             <div className="relative flex-1 sm:w-64">
@@ -497,11 +336,11 @@ export default function LmsSensei() {
           </div>
 
           <button
-            onClick={handleAddSensei}
+            onClick={fetchSensei}
             className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs shadow-md transition-all shrink-0"
           >
-            <Plus className="w-4 h-4" />
-            Tambah Data Sensei
+            <Users className="w-4 h-4" />
+            Sinkronkan Data Karyawan
           </button>
         </div>
 
@@ -564,7 +403,7 @@ export default function LmsSensei() {
                         </p>
                       )}
                       <p className="text-xs text-indigo-600 font-bold mt-1.5 line-clamp-1">
-                        {s.specialization}
+                        {s.position || s.specialization || "Pengajar"}
                       </p>
                     </div>
                   </div>
@@ -575,9 +414,10 @@ export default function LmsSensei() {
                       <School className="w-3.5 h-3.5 text-blue-600 shrink-0" />
                       <span>Rombel / Kelas yang Diampu:</span>
                     </div>
-                    <p className="text-slate-800 font-semibold pl-5">
-                      {s.assigned_classes || "Belum ditugaskan rombel"}
-                    </p>
+                    <div className="flex items-start justify-between gap-2 pl-5">
+                      <p className="text-slate-800 font-semibold">{s.assigned_classes || "Belum ditugaskan rombel"}</p>
+                      <Link to="/lms/classes" className="shrink-0 text-[10px] font-bold text-blue-700 hover:underline">Atur kelas</Link>
+                    </div>
                   </div>
 
                   {/* KBM Metric & Contacts Grid */}
@@ -586,9 +426,9 @@ export default function LmsSensei() {
                       <Clock className="w-4 h-4 text-indigo-500 shrink-0" />
                       <span>{s.total_teaching_hours || 120} Jam Mengajar</span>
                     </div>
-                    <div className="flex items-center gap-2 p-2.5 rounded-xl bg-emerald-50/80 border border-emerald-200/80 text-emerald-700 font-bold">
-                      <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
-                      <span>Aktif Mengajar</span>
+                    <div className={`flex items-center gap-2 p-2.5 rounded-xl border font-bold ${s.employee_status !== "active" ? "bg-slate-50 border-slate-200 text-slate-500" : Number(s.has_lms_password) && Number(s.lms_access_active) ? "bg-emerald-50/80 border-emerald-200/80 text-emerald-700" : "bg-amber-50 border-amber-200 text-amber-800"}`}>
+                      <CheckCircle2 className={`w-4 h-4 shrink-0 ${s.employee_status === "active" && Number(s.has_lms_password) && Number(s.lms_access_active) ? "text-emerald-600" : "text-slate-400"}`} />
+                      <span>{s.employee_status !== "active" ? "Karyawan nonaktif" : !Number(s.has_lms_password) ? "Sandi LMS belum diatur" : Number(s.lms_access_active) ? "Akses LMS aktif" : "Akses LMS nonaktif"}</span>
                     </div>
                   </div>
 
@@ -613,13 +453,31 @@ export default function LmsSensei() {
                     Aksi Sensei
                   </div>
 
-                  <div className="flex items-center gap-2 shrink-0">
+                  <div className="flex flex-wrap items-center justify-end gap-2">
+                    <button
+                      onClick={() => handleSetSenseiPassword(s)}
+                      disabled={!s.user_id}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-amber-200 bg-amber-50/70 hover:bg-amber-100 text-amber-800 text-xs font-bold disabled:cursor-not-allowed disabled:opacity-50"
+                      title={s.user_id ? "Atur sandi permanen untuk login LMS" : "Akun sensei tidak terhubung"}
+                    >
+                      <KeyRound className="w-3.5 h-3.5" />
+                      <span>Atur Sandi LMS</span>
+                    </button>
+                    <button
+                      onClick={() => handleSenseiAccess(s)}
+                      disabled={s.employee_status !== "active" || (!Number(s.has_lms_password) && Number(s.lms_access_active) !== 1)}
+                      className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border text-xs font-bold disabled:cursor-not-allowed disabled:opacity-50 ${Number(s.lms_access_active) ? "border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-700" : "border-emerald-200 bg-emerald-50 hover:bg-emerald-100 text-emerald-700"}`}
+                      title={!Number(s.has_lms_password) ? "Atur sandi LMS terlebih dahulu" : "Ubah akses LMS tanpa mengubah akun karyawan"}
+                    >
+                      <span>{Number(s.lms_access_active) ? "Nonaktifkan LMS" : "Aktifkan LMS"}</span>
+                    </button>
                     <button
                       onClick={() => Swal.fire({
                         title: s.name_romaji,
                         html: `
                           <div style="text-align:left;font-size:13px;line-height:1.6;">
                             <p><strong>NIP:</strong> ${s.nip}</p>
+                            <p><strong>Jabatan:</strong> ${s.position || '-'}</p>
                             <p><strong>Nama Kanji:</strong> ${s.name_kanji || '-'}</p>
                             <p><strong>Tipe:</strong> ${s.teacher_type === 'native' ? 'Native Speaker 🇯🇵' : 'Sensei Lokal 🇮🇩'}</p>
                             <p><strong>Sertifikasi:</strong> ${s.jlpt_cert}</p>
@@ -639,18 +497,10 @@ export default function LmsSensei() {
                     <button
                       onClick={() => handleEditSensei(s)}
                       className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-blue-200 bg-blue-50/50 hover:bg-blue-100/80 text-blue-700 text-xs font-bold transition-all cursor-pointer shadow-2xs"
-                      title="Edit Sensei"
+                      title="Edit data akademik LMS sensei"
                     >
                       <Edit2 className="w-3.5 h-3.5" />
-                      <span>Edit</span>
-                    </button>
-                    <button
-                      onClick={() => handleDeleteSensei(s)}
-                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-rose-200 bg-rose-50/50 hover:bg-rose-100/80 text-rose-600 text-xs font-bold transition-all cursor-pointer shadow-2xs"
-                      title="Hapus Sensei"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                      <span>Hapus</span>
+                      <span>Edit Akademik</span>
                     </button>
                   </div>
                 </div>

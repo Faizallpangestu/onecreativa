@@ -81,20 +81,23 @@ export async function getBudgetDetail(id) {
 }
 
 export async function mutateBudget(data, csrfToken = "") {
-  const { attachment_file, ...rest } = data;
+  const { attachment_files = [], attachment_file, ...rest } = data;
+  const files = attachment_files.length ? attachment_files : (attachment_file ? [attachment_file] : []);
   const isDraftSave = ["create", "save", "update"].includes(rest.action);
   const payload = { ...rest };
   if (!isDraftSave) {
     delete payload.attachment_action;
     delete payload.attachment_link;
+    delete payload.attachment_links;
+    delete payload.attachment_keep_ids;
     delete payload.copy_attachment_from;
   }
 
   let body = payload;
-  if (isDraftSave && attachment_file) {
+  if (isDraftSave && files.length) {
     body = new FormData();
     body.append("payload", JSON.stringify(payload));
-    body.append("attachment", attachment_file);
+    files.forEach((file) => body.append("attachments[]", file));
   }
 
   const headers = csrfToken ? { "X-CSRF-Token": csrfToken } : {};

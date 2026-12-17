@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState, useMemo } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import Swal from 'sweetalert2';
 import {
   Users,
@@ -50,8 +50,9 @@ const initialClass = {
   id: '',
   code: '',
   name: '',
-  program_code: 'INTENSIF',
-  batch: 'Batch 1 2026',
+  program_id: '',
+  batch_id: '',
+  course_id: '',
   level: 'N5',
   schedule_days: 'Senin & Rabu',
   schedule_time: '08:00 - 09:30',
@@ -62,7 +63,7 @@ const initialClass = {
 
 const initialAssignment = {
   class_id: '',
-  sensei_user_id: '',
+  sensei_id: '',
   starts_on: '',
   ends_on: ''
 };
@@ -75,18 +76,23 @@ const initialEnrollment = {
   status: 'active'
 };
 
+const classYear = item => item.batch?.match(/\b(?:19|20)\d{2}\b/)?.[0] || item.created_at?.slice(0, 4) || '';
+
 export default function LearningClasses() {
   const navigate = useNavigate();
+  const [filters, setFilters] = useSearchParams();
+  const batchFilter = filters.get('batch_id') || '';
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [saving, setSaving] = useState(false);
+  const canManage = data?.can_manage === true;
 
   // Filters & View State
   const [search, setSearch] = useState('');
   const [levelFilter, setLevelFilter] = useState('ALL');
   const [statusFilter, setStatusFilter] = useState('ALL');
-  const [yearFilter, setYearFilter] = useState('2026');
+  const [yearFilter, setYearFilter] = useState('ALL');
   const [viewMode, setViewMode] = useState('card'); // 'card' | 'table' | 'relations'
   const [sortBy, setSortBy] = useState('latest');
 
@@ -94,6 +100,8 @@ export default function LearningClasses() {
   const [isClassModalOpen, setIsClassModalOpen] = useState(false);
   const [isEditMode, setIsEditMode] = useState(false);
   const [classForm, setClassForm] = useState(initialClass);
+  const [catalog, setCatalog] = useState(null);
+  const [catalogError, setCatalogError] = useState('');
 
   const [detailClass, setDetailClass] = useState(null);
   const [activeMenuId, setActiveMenuId] = useState(null);
@@ -103,6 +111,11 @@ export default function LearningClasses() {
   const [enrollModal, setEnrollModal] = useState(null); // class object or null
   const [assignForm, setAssignForm] = useState(initialAssignment);
   const [enrollForm, setEnrollForm] = useState(initialEnrollment);
+  const [senseiOptions, setSenseiOptions] = useState(null);
+  const [senseiListError, setSenseiListError] = useState('');
+  const [senseiListAttempt, setSenseiListAttempt] = useState(0);
+  const selectedSensei = senseiOptions?.find(s => Number(s.can_assign) === 1 && String(s.id) === assignForm.sensei_id);
+  const today = new Date().toLocaleDateString('sv-SE', { timeZone: 'Asia/Jakarta' });
 
   const refresh = useCallback(async () => {
     setLoading(true);
@@ -121,6 +134,24 @@ export default function LearningClasses() {
     refresh();
   }, [refresh]);
 
+  useEffect(() => {
+    if (!assignModal) return;
+    let active = true;
+
+    moduleApi('relationships?view=sensei_directory')
+      .then((options) => {
+        if (!active) return;
+        const current = options.find(s => Number(s.can_assign) === 1 && Number(s.user_id) === Number(assignModal.assignment?.sensei_user_id));
+        setSenseiOptions(options);
+        setAssignForm(form => ({ ...form, sensei_id: current ? String(current.id) : '' }));
+      })
+      .catch((err) => {
+        if (active) setSenseiListError(err.message || 'Daftar Sensei gagal dimuat.');
+      });
+
+    return () => { active = false; };
+  }, [assignModal, senseiListAttempt]);
+
   // Derived list of classes with enriched visual metadata
   const enrichedClasses = useMemo(() => {
     if (!data?.classes) {
@@ -130,9 +161,8 @@ export default function LearningClasses() {
     return data.classes.map((cls, idx) => {
       // Find sensei assigned
       const assignment = data.assignments?.find(
-        (a) => Number(a.class_id) === Number(cls.id) && (!a.ends_on || new Date(a.ends_on) >= new Date())
+        (a) => Number(a.class_id) === Number(cls.id) && Number(a.is_active) === 1 && (!a.ends_on || a.ends_on >= today)
       );
-      const sensei = data.senseis?.find((s) => Number(s.id) === Number(assignment?.sensei_user_id));
 
       // Find students enrolled
       const enrollments = data.enrollments?.filter(
@@ -149,12 +179,7 @@ export default function LearningClasses() {
       const completedMeetings = cls.completed_meetings !== null && cls.completed_meetings !== undefined && cls.completed_meetings !== ''
         ? Number(cls.completed_meetings)
         : (Number(cls.meeting_logs_count) || 0);
-      const matchingBatchStudents = (data?.students || []).filter(
-        (s) => s.batch && cls.batch && s.batch.trim().toLowerCase() === cls.batch.trim().toLowerCase()
-      );
-      const studentCount = enrollments.length > 0
-        ? enrollments.length
-        : (Number(cls.enrolled_students_count) || matchingBatchStudents.length || 0);
+      const studentCount = enrollments.length || Number(cls.enrolled_students_count) || 0;
       const level = cls.level || (idx < 2 ? 'N5' : idx < 4 ? 'N4' : idx === 4 ? 'N3' : idx === 5 ? 'Kaiwa' : idx === 6 ? 'Bunpou' : 'JLPT');
 
       const badgeColor =
@@ -174,7 +199,8 @@ export default function LearningClasses() {
 
       return {
         ...cls,
-        sensei_name: assignment?.sensei_name || sensei?.name || 'Belum Ditugaskan',
+        assignment,
+        sensei_name: assignment?.sensei_name || 'Belum Ditugaskan',
         student_count: studentCount,
         enrollments,
         thumbnail,
@@ -186,29 +212,15 @@ export default function LearningClasses() {
         level
       };
     });
-  }, [data]);
+  }, [data, today]);
 
   // Enrolled students in detail class
   const enrolledStudentsInDetail = useMemo(() => {
     if (!detailClass) return [];
-    const enrolls = (data?.enrollments || []).filter(
+    return (data?.enrollments || []).filter(
       (e) => Number(e.class_id) === Number(detailClass.id) && e.status === 'active'
     );
-    if (enrolls.length > 0) {
-      return enrolls;
-    }
-    return (data?.students || [])
-      .filter((s) => s.batch && detailClass.batch && s.batch.trim().toLowerCase() === detailClass.batch.trim().toLowerCase())
-      .map((s) => ({
-        id: `batch-${s.id}`,
-        student_id: s.id,
-        student_name: s.name,
-        student_nis: s.nis,
-        student_batch: s.batch,
-        student_program: s.program || 'Program Intensif',
-        status: 'active'
-      }));
-  }, [detailClass, data?.enrollments, data?.students]);
+  }, [detailClass, data?.enrollments]);
 
   // Filtered & Sorted Classes
   const filteredClasses = useMemo(() => {
@@ -225,9 +237,9 @@ export default function LearningClasses() {
             : statusFilter === 'Selesai'
               ? c.status === 'completed' || c.status === 'closed'
               : c.status === 'draft' || c.status === 'inactive';
-      const matchYear = yearFilter === 'ALL' || (c.batch && c.batch.includes(yearFilter));
+      const matchYear = yearFilter === 'ALL' || classYear(c) === yearFilter;
 
-      return matchSearch && matchLevel && matchStatus && matchYear;
+      return matchSearch && matchLevel && matchStatus && matchYear && (!batchFilter || String(c.batch_id) === batchFilter);
     });
 
     if (sortBy === 'name') {
@@ -239,7 +251,7 @@ export default function LearningClasses() {
     }
 
     return result;
-  }, [enrichedClasses, search, levelFilter, statusFilter, yearFilter, sortBy]);
+  }, [enrichedClasses, search, levelFilter, statusFilter, yearFilter, sortBy, batchFilter]);
 
   // Dynamic Metrics from real database & active classes
   const totalKelasCount = data?.stats?.total_classes ?? enrichedClasses.length;
@@ -264,8 +276,21 @@ export default function LearningClasses() {
     setSearch('');
     setLevelFilter('ALL');
     setStatusFilter('ALL');
-    setYearFilter('2026');
+    setYearFilter('ALL');
     setSortBy('latest');
+  };
+
+  const loadClassCatalog = async (prefillBatch = false) => {
+    setCatalog(null);
+    setCatalogError('');
+    try {
+      const options = await moduleApi('relationships?view=class_catalog');
+      setCatalog(options);
+      const batch = options.batches.find(item => String(item.id) === batchFilter);
+      if (prefillBatch && batch) setClassForm(previous => ({ ...previous, program_id: String(batch.program_id), batch_id: String(batch.id) }));
+    } catch (err) {
+      setCatalogError(err.message);
+    }
   };
 
   // Open Create Class Modal
@@ -273,10 +298,10 @@ export default function LearningClasses() {
     setIsEditMode(false);
     setClassForm({
       ...initialClass,
-      code: `CLS-${Date.now().toString().slice(-4)}`,
-      batch: 'Batch 1 2026'
+      code: `CLS-${Date.now().toString().slice(-6)}`
     });
     setIsClassModalOpen(true);
+    void loadClassCatalog(true);
   };
 
   // Open Edit Class Modal
@@ -286,8 +311,9 @@ export default function LearningClasses() {
       id: cls.id,
       code: cls.code || '',
       name: cls.name || '',
-      program_code: cls.program_code || 'INTENSIF',
-      batch: cls.batch || 'Batch 1 2026',
+      program_id: String(cls.program_id ?? ''),
+      batch_id: String(cls.batch_id ?? ''),
+      course_id: String(cls.course_id ?? ''),
       level: cls.level || 'N5',
       schedule_days: cls.schedule_days || 'Senin & Rabu',
       schedule_time: cls.schedule_time || '08:00 - 09:30',
@@ -297,6 +323,7 @@ export default function LearningClasses() {
     });
     setIsClassModalOpen(true);
     setActiveMenuId(null);
+    void loadClassCatalog();
   };
 
   // Save Class (Create or Update)
@@ -307,7 +334,7 @@ export default function LearningClasses() {
       const rawId = classForm.id;
       const validId = isEditMode && rawId && !String(rawId).startsWith('mock-') && !isNaN(Number(rawId)) ? Number(rawId) : null;
 
-      await moduleApi('relationships', 'post', {
+      const saved = await moduleApi('relationships', 'post', {
         ...classForm,
         id: validId,
         action: 'class'
@@ -321,6 +348,7 @@ export default function LearningClasses() {
       });
       setIsClassModalOpen(false);
       await refresh();
+      if (!isEditMode) openAssignmentModal({ id: saved.id, name: classForm.name });
     } catch (err) {
       Swal.fire('Gagal', err.message || 'Gagal menyimpan kelas.', 'error');
     } finally {
@@ -376,9 +404,23 @@ export default function LearningClasses() {
     }
   };
 
-  // Assign Sensei Handler
+  const openAssignmentModal = (cls) => {
+    setSenseiOptions(null);
+    setSenseiListError('');
+    setAssignForm({
+      ...initialAssignment,
+      class_id: cls.id,
+      starts_on: cls.assignment?.starts_on || today,
+      ends_on: cls.assignment?.ends_on || ''
+    });
+    setAssignModal(cls);
+    setActiveMenuId(null);
+    setDetailClass(null);
+  };
+
   const handleSaveAssignment = async (e) => {
     e.preventDefault();
+    if (!selectedSensei || saving) return;
     setSaving(true);
     try {
       await moduleApi('relationships', 'post', {
@@ -386,9 +428,14 @@ export default function LearningClasses() {
         class_id: assignModal.id,
         action: 'assignment'
       });
-      Swal.fire('Berhasil', 'Sensei berhasil ditugaskan ke kelas.', 'success');
+      const classId = assignModal.id;
       setAssignModal(null);
       await refresh();
+      const next = await Swal.fire({
+        icon: 'success', title: 'Sensei berhasil ditugaskan',
+        showCancelButton: true, confirmButtonText: 'Masukkan Siswa', cancelButtonText: 'Selesai'
+      });
+      if (next.isConfirmed) navigate(`/lms/enrollment?class_id=${classId}`);
     } catch (err) {
       Swal.fire('Gagal', err.message || 'Gagal menugaskan sensei.', 'error');
     } finally {
@@ -501,7 +548,7 @@ export default function LearningClasses() {
               </p>
             </div>
 
-            <div className="relative z-10 flex items-center gap-3 self-start md:self-center shrink-0">
+            {canManage && <div className="relative z-10 flex items-center gap-3 self-start md:self-center shrink-0">
               <button
                 type="button"
                 onClick={openCreateClassModal}
@@ -510,7 +557,7 @@ export default function LearningClasses() {
                 <Plus className="w-4 h-4 stroke-[2.5]" />
                 <span>Buat Kelas Baru</span>
               </button>
-            </div>
+            </div>}
           </div>
 
           {error && (
@@ -647,8 +694,8 @@ export default function LearningClasses() {
                 className="bg-white border border-slate-200/90 rounded-2xl py-2.5 px-4 text-xs font-semibold text-slate-700 focus:outline-none focus:border-blue-500 cursor-pointer shadow-2xs"
               >
                 <option value="ALL">Semua Tahun</option>
-                <option value="2026">Tahun 2026</option>
-                <option value="2025">Tahun 2025</option>
+                {[...new Set(enrichedClasses.map(classYear).filter(Boolean))].sort().reverse()
+                  .map(year => <option key={year} value={year}>Tahun {year}</option>)}
               </select>
 
               {/* Reset Button */}
@@ -724,14 +771,14 @@ export default function LearningClasses() {
                   <p className="text-xs text-slate-400 mt-1 max-w-sm mx-auto">
                     Coba sesuaikan kata kunci pencarian atau reset filter level &amp; status kelas.
                   </p>
-                  <button
+                  {canManage && <button
                     type="button"
                     onClick={openCreateClassModal}
                     className="mt-4 inline-flex items-center gap-2 rounded-xl bg-[#0066FF] text-white font-bold text-xs px-4 py-2"
                   >
                     <Plus className="w-4 h-4" />
                     <span>Buat Kelas Baru</span>
-                  </button>
+                  </button>}
                 </div>
               ) : (
                 filteredClasses.map((cls) => {
@@ -859,7 +906,7 @@ export default function LearningClasses() {
                           </button>
 
                           <div className="relative">
-                            <button
+                            {canManage && <button
                               type="button"
                               onClick={() =>
                                 setActiveMenuId(activeMenuId === cls.id ? null : cls.id)
@@ -867,10 +914,10 @@ export default function LearningClasses() {
                               className="w-8 h-8 rounded-2xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-600 flex items-center justify-center transition-colors cursor-pointer"
                             >
                               <MoreHorizontal className="w-4 h-4" />
-                            </button>
+                            </button>}
 
                             {/* Dropdown Options */}
-                            {activeMenuId === cls.id && (
+                            {canManage && activeMenuId === cls.id && (
                               <div className="absolute right-0 bottom-full mb-2 w-48 bg-white rounded-2xl shadow-xl border border-slate-100 p-1.5 z-30 animate-in fade-in zoom-in-95 duration-100">
                                 <button
                                   type="button"
@@ -895,19 +942,7 @@ export default function LearningClasses() {
 
                                 <button
                                   type="button"
-                                  onClick={() => {
-                                    const currentAssignment = data?.assignments?.find(
-                                      (a) => Number(a.class_id) === Number(cls.id) && (!a.ends_on || new Date(a.ends_on) >= new Date())
-                                    );
-                                    setAssignModal(cls);
-                                    setAssignForm({
-                                      class_id: cls.id,
-                                      sensei_user_id: currentAssignment?.sensei_user_id || '',
-                                      starts_on: currentAssignment?.starts_on || new Date().toISOString().slice(0, 10),
-                                      ends_on: currentAssignment?.ends_on || ''
-                                    });
-                                    setActiveMenuId(null);
-                                  }}
+                                  onClick={() => openAssignmentModal(cls)}
                                   className="w-full text-left px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 rounded-xl flex items-center gap-2 cursor-pointer"
                                 >
                                   <GraduationCap className="w-3.5 h-3.5 text-purple-600" />
@@ -1022,22 +1057,22 @@ export default function LearningClasses() {
 
                           <td className="py-4 px-5 text-center">
                             <div className="flex items-center justify-center gap-1.5">
-                              <button
+                              {canManage && <button
                                 type="button"
                                 onClick={() => setDetailClass(cls)}
                                 className="p-1.5 rounded-xl bg-blue-50 text-blue-600 hover:bg-blue-100 transition-colors"
                                 title="Lihat Detail"
                               >
                                 <Eye className="w-4 h-4" />
-                              </button>
-                              <button
+                              </button>}
+                              {canManage && <button
                                 type="button"
                                 onClick={() => openEditClassModal(cls)}
                                 className="p-1.5 rounded-xl bg-slate-100 text-slate-600 hover:bg-slate-200 transition-colors"
                                 title="Edit Kelas"
                               >
                                 <Edit2 className="w-4 h-4" />
-                              </button>
+                              </button>}
                               <button
                                 type="button"
                                 onClick={() => handleDeleteClass(cls)}
@@ -1057,6 +1092,9 @@ export default function LearningClasses() {
             </div>
           )}
 
+          {batchFilter && (
+            <button type="button" onClick={() => setFilters({})} className="min-h-11 rounded-xl border border-blue-100 bg-white px-3 text-sm font-bold text-blue-800">Lihat semua kelas</button>
+          )}
           {/* MODAL: BUAT / EDIT KELAS */}
           {isClassModalOpen && (
             <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-xs p-4 overflow-y-auto animate-in fade-in duration-150">
@@ -1134,35 +1172,42 @@ export default function LearningClasses() {
                     />
                   </div>
 
-                  <div className="grid grid-cols-2 gap-3.5">
-                    <div>
-                      <label className="block text-xs font-bold text-slate-700 mb-1">Batch / Angkatan</label>
-                      <input
-                        type="text"
-                        list="class-batch-list"
-                        value={classForm.batch}
-                        onChange={(e) => setClassForm({ ...classForm, batch: e.target.value })}
-                        placeholder="Contoh: BATCH 2"
-                        className={fieldClass}
-                      />
-                      <datalist id="class-batch-list">
-                        {(data?.available_batches || ['BATCH 2', 'Batch 1 2026']).map((b) => (
-                          <option key={b} value={b} />
-                        ))}
-                      </datalist>
+                  <fieldset className="grid gap-3 rounded-xl border border-slate-200 p-3 sm:grid-cols-2" disabled={!catalog || saving}>
+                    <legend className="px-1 text-xs font-bold text-slate-700">Program dan kurikulum kelas</legend>
+                    <FormField label="Program">
+                      <select required className={fieldClass} value={classForm.program_id}
+                        onChange={e => setClassForm({ ...classForm, program_id: e.target.value, batch_id: '', course_id: '' })}>
+                        <option value="">Pilih program</option>
+                        {catalog?.programs.map(program => <option key={program.id} value={program.id}>{program.name}</option>)}
+                      </select>
+                    </FormField>
+                    <FormField label="Angkatan">
+                      <select required disabled={!classForm.program_id} className={fieldClass} value={classForm.batch_id}
+                        onChange={e => setClassForm({ ...classForm, batch_id: e.target.value })}>
+                        <option value="">Pilih angkatan</option>
+                        {catalog?.batches.filter(batch => String(batch.program_id) === classForm.program_id)
+                          .map(batch => <option key={batch.id} value={batch.id}>{batch.batch_name}</option>)}
+                      </select>
+                    </FormField>
+                    <div className="sm:col-span-2">
+                      <FormField label="Kurikulum">
+                        <select required disabled={!classForm.program_id} className={fieldClass} value={classForm.course_id}
+                          onChange={e => {
+                            const course = catalog.courses.find(item => String(item.id) === e.target.value);
+                            setClassForm({ ...classForm, course_id: e.target.value, level: course?.jlpt_level || classForm.level });
+                          }}>
+                          <option value="">Pilih kurikulum</option>
+                          {catalog?.courses.filter(course => String(course.program_id) === classForm.program_id)
+                            .map(course => <option key={course.id} value={course.id}>{course.title} · {course.jlpt_level}</option>)}
+                        </select>
+                      </FormField>
                     </div>
-
-                    <div>
-                      <label className="block text-xs font-bold text-slate-700 mb-1">Program</label>
-                      <input
-                        type="text"
-                        value={classForm.program_code}
-                        onChange={(e) => setClassForm({ ...classForm, program_code: e.target.value })}
-                        placeholder="Program Intensif"
-                        className={fieldClass}
-                      />
-                    </div>
-                  </div>
+                  </fieldset>
+                  {catalogError ? <p role="alert" className="text-xs text-rose-700">{catalogError} <button type="button" className="underline" onClick={() => loadClassCatalog(!isEditMode)}>Coba lagi</button></p>
+                    : !catalog ? <p role="status" className="text-xs text-slate-600">Memuat pilihan program…</p>
+                    : classForm.program_id && (!catalog.batches.some(batch => String(batch.program_id) === classForm.program_id) || !catalog.courses.some(course => String(course.program_id) === classForm.program_id))
+                      ? <p className="text-xs text-slate-600">Siapkan <Link className="font-bold text-blue-700" to="/lms/batch">angkatan</Link> dan <Link className="font-bold text-blue-700" to="/lms/courses">kurikulum</Link> untuk program ini.</p>
+                      : null}
 
                   <div className="grid grid-cols-2 gap-3.5">
                     <div>
@@ -1253,7 +1298,7 @@ export default function LearningClasses() {
                       </button>
                       <button
                         type="submit"
-                        disabled={saving}
+                        disabled={saving || !catalog || !classForm.program_id || !classForm.batch_id || !classForm.course_id}
                         className="px-5 py-2.5 rounded-2xl bg-[#0066FF] hover:bg-blue-600 text-white font-bold text-xs shadow-md shadow-blue-500/25 transition-all cursor-pointer"
                       >
                         {saving ? 'Menyimpan...' : isEditMode ? 'Simpan Perubahan' : 'Buat Kelas'}
@@ -1322,7 +1367,7 @@ export default function LearningClasses() {
                       {detailClass.name}
                     </h3>
                     <p className="text-xs text-slate-400 font-medium mt-0.5">
-                      {detailClass.code} · {detailClass.batch || 'Batch 1 2026'} · {detailClass.program_code || 'Program Intensif'}
+                      {detailClass.code} · {detailClass.batch || 'Belum ada angkatan'} · {detailClass.program_code || 'Belum ada program'}
                     </p>
                   </div>
                 </div>
@@ -1377,6 +1422,13 @@ export default function LearningClasses() {
                   </div>
                 </div>
 
+                <div className="mt-4 flex flex-wrap items-center gap-2 rounded-xl border border-blue-100 bg-blue-50 p-3 text-sm text-blue-900">
+                          {!detailClass.course_id ? <>
+                    <p>Kurikulum kelas belum terhubung.</p>
+                    {canManage && <button type="button" className="font-bold underline" onClick={() => { openEditClassModal(detailClass); setDetailClass(null); }}>Hubungkan Kurikulum</button>}
+                  </> : <Link className="inline-flex min-h-11 items-center font-bold" to={'/lms/materi?class_id=' + detailClass.id}>Buka Bab & Materi →</Link>}
+                  {detailClass.assignment && <Link className="inline-flex min-h-11 items-center font-bold" to={'/sensei/agenda?class_id=' + detailClass.id}>Atur Jadwal →</Link>}
+                </div>
                 {/* DAFTAR SISWA TERDAFTAR DI KELAS INI */}
                 <div className="mt-4 pt-3 border-t border-slate-100">
                   <div className="flex items-center justify-between mb-3">
@@ -1389,7 +1441,7 @@ export default function LearningClasses() {
                         {enrolledStudentsInDetail.length} Siswa
                       </span>
                     </div>
-                    <button
+                    {canManage && <button
                       type="button"
                       onClick={() => {
                         setEnrollModal(detailClass);
@@ -1405,7 +1457,7 @@ export default function LearningClasses() {
                     >
                       <UserPlus className="w-3.5 h-3.5" />
                       <span>+ Daftarkan Siswa</span>
-                    </button>
+                    </button>}
                   </div>
 
                   {enrolledStudentsInDetail.length === 0 ? (
@@ -1413,7 +1465,7 @@ export default function LearningClasses() {
                       <p className="text-xs text-slate-500 font-medium">
                         Belum ada siswa yang didaftarkan di kelas ini.
                       </p>
-                      <button
+                      {canManage && <button
                         type="button"
                         onClick={() => {
                           setEnrollModal(detailClass);
@@ -1428,7 +1480,7 @@ export default function LearningClasses() {
                         className="mt-2 text-xs font-bold text-[#0066FF] hover:underline cursor-pointer"
                       >
                         Daftarkan Siswa Sekarang &rarr;
-                      </button>
+                      </button>}
                     </div>
                   ) : (
                     <div className="max-h-56 overflow-y-auto space-y-2 pr-1 custom-scrollbar">
@@ -1475,7 +1527,7 @@ export default function LearningClasses() {
                                 <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
                                 Aktif
                               </span>
-                              {typeof enrollId === 'number' && (
+                              {canManage && typeof enrollId === 'number' && (
                                 <button
                                   type="button"
                                   onClick={() => handleRemoveEnrollment(enrollId, displayName)}
@@ -1495,31 +1547,22 @@ export default function LearningClasses() {
 
                 {/* Action Buttons Footer */}
                 <div className="flex items-center gap-2 pt-4 mt-2 border-t border-slate-100">
-                  <button
+                  {canManage && <button
                     type="button"
                     onClick={() => handleDeleteClass(detailClass)}
                     className="p-2.5 rounded-2xl bg-rose-50 hover:bg-rose-100 text-rose-600 font-bold text-xs transition-colors cursor-pointer"
                     title="Hapus Kelas"
                   >
                     <Trash2 className="w-4 h-4" />
-                  </button>
+                  </button>}
 
-                  <button
+                  {canManage && <button
                     type="button"
-                    onClick={() => {
-                      setAssignModal(detailClass);
-                      setAssignForm({
-                        class_id: detailClass.id,
-                        sensei_user_id: '',
-                        starts_on: '',
-                        ends_on: ''
-                      });
-                      setDetailClass(null);
-                    }}
+                    onClick={() => openAssignmentModal(detailClass)}
                     className="flex-1 py-2.5 px-3 rounded-2xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold text-xs transition-colors cursor-pointer"
                   >
                     Atur Sensei
-                  </button>
+                  </button>}
 
                   <button
                     type="button"
@@ -1559,41 +1602,63 @@ export default function LearningClasses() {
           {/* MODAL: ATUR SENSEI ASSIGNMENT */}
           {assignModal && (
             <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-xs p-4 animate-in fade-in duration-150">
-              <div className="bg-white rounded-3xl max-w-md w-full p-6 shadow-2xl border border-slate-100 relative">
+              <div role="dialog" aria-modal="true" aria-labelledby="assign-sensei-title" className="bg-white rounded-3xl max-w-md w-full p-6 shadow-2xl border border-slate-100 relative">
                 <button
                   type="button"
                   onClick={() => setAssignModal(null)}
+                  aria-label="Tutup penugasan Sensei"
+                  disabled={saving}
                   className="absolute top-5 right-5 text-slate-400 hover:text-slate-600 p-1.5 rounded-full"
                 >
                   <X className="w-5 h-5" />
                 </button>
 
-                <h3 className="text-lg font-black text-slate-900 mb-1">Tugaskan Sensei</h3>
+                <h3 id="assign-sensei-title" className="text-lg font-black text-slate-900 mb-1">Tugaskan Sensei</h3>
                 <p className="text-xs text-slate-400 mb-4">Kelas: {assignModal.name}</p>
 
                 <form onSubmit={handleSaveAssignment} className="space-y-4">
-                  <div className="bg-purple-50/70 border border-purple-100 rounded-2xl p-3 text-xs text-purple-800">
-                    <span className="font-bold block mb-0.5">Sensei dari Hak Akses:</span>
-                    <span>Pilihan sensei diambil langsung dari akun aktif pada menu <b>Hak Akses Sensei LMS</b>.</span>
-                  </div>
-
                   <div>
-                    <label className="block text-xs font-bold text-slate-700 mb-1">
+                    <label htmlFor="assign-sensei" className="block text-xs font-bold text-slate-700 mb-1">
                       Pilih Sensei Pengajar
                     </label>
                     <select
+                      id="assign-sensei"
                       required
-                      value={assignForm.sensei_user_id}
-                      onChange={(e) => setAssignForm({ ...assignForm, sensei_user_id: e.target.value })}
+                      value={assignForm.sensei_id}
+                      disabled={!senseiOptions?.length || saving}
+                      aria-describedby="assign-sensei-help"
+                      onChange={(e) => setAssignForm({ ...assignForm, sensei_id: e.target.value })}
                       className={fieldClass}
                     >
-                      <option value="">Pilih Sensei...</option>
-                      {data?.senseis?.map((s) => (
-                        <option key={s.id} value={s.id}>
-                          {s.name} {s.email ? `(${s.email})` : ''}
-                        </option>
-                      ))}
+                      <option value="">{!senseiOptions && !senseiListError ? 'Memuat Daftar Sensei...' : 'Pilih Sensei...'}</option>
+                      {senseiOptions?.map((s) => {
+                        const canAssign = Number(s.can_assign) === 1;
+                        const reason = s.status !== 'active' ? 'Profil tidak aktif' : 'Akun Sensei belum siap';
+                        return (
+                          <option key={s.id} value={s.id} disabled={!canAssign}>
+                            {s.name}{s.email ? ` (${s.email})` : ''}{!canAssign ? ` — ${reason}` : ''}
+                          </option>
+                        );
+                      })}
                     </select>
+                    <p id="assign-sensei-help" className="mt-1.5 text-xs text-slate-500">
+                      {senseiOptions && !senseiOptions.some(s => Number(s.can_assign) === 1)
+                        ? 'Belum ada pengajar yang siap ditugaskan. Periksa profil dan akun di menu Sensei (Pengajar).'
+                        : 'Pilihan mengikuti data terbaru dari menu Sensei (Pengajar). Profil dan akun Sensei harus aktif.'}
+                    </p>
+                    {senseiListError && (
+                      <div role="alert" className="mt-2 flex flex-wrap items-center gap-2 text-xs text-rose-700">
+                        <span>{senseiListError}</span>
+                        <button
+                          type="button"
+                          className="font-semibold underline"
+                          onClick={() => {
+                            setSenseiListError('');
+                            setSenseiListAttempt(attempt => attempt + 1);
+                          }}
+                        >Coba lagi</button>
+                      </div>
+                    )}
                   </div>
 
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -1628,14 +1693,15 @@ export default function LearningClasses() {
                     <button
                       type="button"
                       onClick={() => setAssignModal(null)}
+                      disabled={saving}
                       className="px-4 py-2 rounded-xl border border-slate-200 text-xs font-bold"
                     >
                       Batal
                     </button>
                     <button
                       type="submit"
-                      disabled={saving}
-                      className="px-5 py-2 rounded-xl bg-[#0066FF] text-white text-xs font-bold"
+                      disabled={saving || !selectedSensei}
+                      className="px-5 py-2 rounded-xl bg-[#0066FF] text-white text-xs font-bold disabled:cursor-not-allowed disabled:opacity-50"
                     >
                       Simpan Penugasan
                     </button>

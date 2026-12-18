@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import Swal from 'sweetalert2';
 import ModuleFrame, { FormField, buttonClass, fieldClass, fileFieldClass } from './ModuleFrame';
 import useLmsClassroom from '../hooks/useLmsClassroom';
+import LmsNoClassNotice from './LmsNoClassNotice';
 import { moduleApi, moduleDate } from '../utils/moduleApi';
 
 const choices = ['A', 'B', 'C', 'D'];
@@ -286,6 +287,9 @@ export default function LmsAssessment({ kind = 'quiz' }) {
   return (
     <ModuleFrame compact title={title} description={`Pilih kelas untuk melihat, mengerjakan, atau mengelola ${title}.`} loading={loading || Boolean(classId && !currentList)} error={actionError || currentList?.error || error} refresh={() => setReload(value => value + 1)}>
       <div className="space-y-5" ref={topSectionRef}>
+        {!loading && !error && classes.length === 0 && !classroom && (
+          <LmsNoClassNotice feature={title} onRefresh={() => setReload(value => value + 1)} loading={loading} />
+        )}
         {(classes.length > 0 || isTeacher) && (
           <section className="rounded-2xl border border-slate-200/90 bg-white p-4 shadow-2xs sm:p-5">
             <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">

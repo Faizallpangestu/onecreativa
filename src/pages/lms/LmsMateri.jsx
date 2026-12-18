@@ -3,6 +3,7 @@ import { BookOpen, CheckCircle2, ExternalLink, Eye, EyeOff, FileDown, FileText, 
 import Swal from 'sweetalert2';
 import ModuleFrame, { FormField, buttonClass, fieldClass, fileFieldClass } from '../../components/ModuleFrame';
 import LmsMaterialPreview from '../../components/LmsMaterialPreview';
+import LmsNoClassNotice from '../../components/LmsNoClassNotice';
 import useLmsClassroom from '../../hooks/useLmsClassroom';
 import { moduleApi } from '../../utils/moduleApi';
 
@@ -367,8 +368,11 @@ function BabMateri({ classes, classroom, classId, courseId, loading, error, refr
             </div>}
           </section>)}
         </div>}
-        {!loading && !error && !groups.length && <p className="rounded-2xl border border-slate-200 bg-white p-5 text-sm text-slate-600">
-          {courseId ? 'Belum ada bab di kurikulum ini.' : classroom?.can_manage ? 'Belum ada materi. Pilih Tambah Materi untuk mulai.' : classes.length ? 'Belum ada materi yang diterbitkan untuk kelas ini.' : 'Belum ada kelas yang dapat ditampilkan.'}
+        {!loading && !error && !groups.length && !courseId && !classes.length && !classroom && (
+          <LmsNoClassNotice feature="Bab & Materi" onRefresh={refresh} loading={loading} />
+        )}
+        {!loading && !error && !groups.length && (courseId || classes.length > 0 || classroom) && <p className="rounded-2xl border border-slate-200 bg-white p-5 text-sm text-slate-600">
+          {courseId ? 'Belum ada bab di kurikulum ini.' : classroom?.can_manage ? 'Belum ada materi. Pilih Tambah Materi untuk mulai.' : 'Belum ada materi yang diterbitkan untuk kelas ini.'}
         </p>}
       </div>
     </ModuleFrame>
